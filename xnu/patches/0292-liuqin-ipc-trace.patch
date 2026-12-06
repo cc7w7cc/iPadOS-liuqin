@@ -1,0 +1,36 @@
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+index 9771464..250be49 100644
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -144,6 +144,9 @@ mach_msg_rcv_link_special_reply_port(
+ void
+ mach_msg_receive_results_complete(ipc_object_t object);
+ 
++extern int proc_pid(struct proc *);
++static unsigned int liuqin_ipc_trace_count;
++
+ const security_token_t KERNEL_SECURITY_TOKEN = KERNEL_SECURITY_TOKEN_VALUE;
+ const audit_token_t KERNEL_AUDIT_TOKEN = KERNEL_AUDIT_TOKEN_VALUE;
+ 
+@@ -1120,6 +1123,21 @@ mach_msg2_trap(
+ 
+ 	KDBG(MACHDBG_CODE(DBG_MACH_IPC, MACH_IPC_KMSG_INFO) | DBG_FUNC_START);
+ 
++	/* LIUQIN: trace mach msg traffic for SpringBoard/backboardd checkin debug */
++	{
++		struct proc *__liuqin_proc = (struct proc *)get_bsdtask_info(current_task());
++		if (__liuqin_proc != NULL) {
++			int __liuqin_pid = proc_pid(__liuqin_proc);
++			if ((__liuqin_pid == 26 || __liuqin_pid == 56) &&
++			    liuqin_ipc_trace_count++ < 500) {
++				printf("LIUQIN IPC pid=%d opt=0x%llx remote=0x%x local=0x%x id=%d rcv=0x%x\n",
++				    __liuqin_pid, (uint64_t)args->options,
++				    (uint32_t)mr_lp, (uint32_t)(mr_lp >> 32),
++				    (int)(mv_id >> 32), (uint32_t)(dc_rn >> 32));
++			}
++		}
++	}
++
+ 	/* kobject calls must be scalar calls (hence no aux data) */
+ 	if (__improbable((option64 & MACH64_SEND_KOBJECT_CALL) && vector_msg)) {
+ 		mach_port_guard_exception(0, 0, 0, kGUARD_EXC_INVALID_OPTIONS);
