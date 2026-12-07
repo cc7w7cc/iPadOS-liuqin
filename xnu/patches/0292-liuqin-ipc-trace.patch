@@ -1,30 +1,33 @@
 diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
-index 9771464..607b72e 100644
+index 9771464..33bddfb 100644
 --- a/osfmk/ipc/mach_msg.c
 +++ b/osfmk/ipc/mach_msg.c
-@@ -144,6 +144,9 @@ mach_msg_rcv_link_special_reply_port(
+@@ -144,6 +144,10 @@ mach_msg_rcv_link_special_reply_port(
  void
  mach_msg_receive_results_complete(ipc_object_t object);
  
 +extern int proc_pid(struct proc *);
-+static unsigned int liuqin_ipc_trace_count;
++static unsigned int liuqin_ipc_send_count;
++static unsigned int liuqin_ipc_recv_count;
 +
  const security_token_t KERNEL_SECURITY_TOKEN = KERNEL_SECURITY_TOKEN_VALUE;
  const audit_token_t KERNEL_AUDIT_TOKEN = KERNEL_AUDIT_TOKEN_VALUE;
  
-@@ -851,6 +854,20 @@ mach_msg_trap_send(
+@@ -851,6 +855,22 @@ mach_msg_trap_send(
  		return mr;
  	}
  
-+	/* LIUQIN: ipc send trace (port object pointer for cross-proc matching) */
++	/* LIUQIN: ipc send trace (checkin-related ids, all procs) */
 +	{
 +		struct proc *__liuqin_proc = (struct proc *)get_bsdtask_info(current_task());
 +		if (__liuqin_proc != NULL) {
-+			int __liuqin_pid = proc_pid(__liuqin_proc);
-+			if ((__liuqin_pid == 1 || __liuqin_pid == 26 || __liuqin_pid == 56) &&
-+			    liuqin_ipc_trace_count++ < 4000) {
++			mach_msg_id_t __liuqin_id = ikm_header(kmsg)->msgh_id;
++			if ((__liuqin_id == 1012 || __liuqin_id == 1016 ||
++			    __liuqin_id == 1025 || __liuqin_id == 1026 ||
++			    __liuqin_id == 11600 || __liuqin_id == 11603) &&
++			    liuqin_ipc_send_count++ < 4000) {
 +				printf("LIUQIN IPCS pid=%d id=%u port=0x%llx\n",
-+				    __liuqin_pid, ikm_header(kmsg)->msgh_id,
++				    proc_pid(__liuqin_proc), __liuqin_id,
 +				    (uint64_t)ikm_header(kmsg)->msgh_remote_port);
 +			}
 +		}
@@ -33,20 +36,16 @@ index 9771464..607b72e 100644
  	mr = ipc_kmsg_send(kmsg, option64, msg_timeout);
  
  	if (mr != MACH_MSG_SUCCESS) {
-@@ -901,6 +918,19 @@ mach_msg_trap_receive(
+@@ -901,6 +921,15 @@ mach_msg_trap_receive(
  	}
  	/* hold ref for object */
  
-+	/* LIUQIN: ipc recv trace (port object pointer for cross-proc matching) */
++	/* LIUQIN: ipc recv trace (all procs, capped) */
 +	{
 +		struct proc *__liuqin_proc = (struct proc *)get_bsdtask_info(current_task());
-+		if (__liuqin_proc != NULL) {
-+			int __liuqin_pid = proc_pid(__liuqin_proc);
-+			if ((__liuqin_pid == 1 || __liuqin_pid == 26 || __liuqin_pid == 56) &&
-+			    liuqin_ipc_trace_count++ < 4000) {
-+				printf("LIUQIN IPCR pid=%d rcv=0x%x port=0x%llx\n",
-+				    __liuqin_pid, rcv_name, (uint64_t)object);
-+			}
++		if (__liuqin_proc != NULL && liuqin_ipc_recv_count++ < 8000) {
++			printf("LIUQIN IPCR pid=%d rcv=0x%x port=0x%llx\n",
++			    proc_pid(__liuqin_proc), rcv_name, (uint64_t)object);
 +		}
 +	}
 +
