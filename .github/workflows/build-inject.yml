@@ -1,0 +1,32 @@
+name: build-inject
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "host/**"
+      - ".github/workflows/build-inject.yml"
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build SpringBoard launcher
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "iPhoneOS SDK: $SDK"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -mios-version-min=16.0 \
+            -isysroot "$SDK" -O2 -fPIC \
+            -o liuqin-springboard host/liuqin_springboard_launcher.c
+          codesign --force --sign - liuqin-springboard 2>/dev/null || true
+          file liuqin-springboard
+          shasum -a 256 liuqin-springboard
+          ls -la liuqin-springboard
+      - uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-springboard
+          path: liuqin-springboard
+          retention-days: 7
