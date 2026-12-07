@@ -21,8 +21,8 @@ index 9771464..607b72e 100644
 +		struct proc *__liuqin_proc = (struct proc *)get_bsdtask_info(current_task());
 +		if (__liuqin_proc != NULL) {
 +			int __liuqin_pid = proc_pid(__liuqin_proc);
-+			if ((__liuqin_pid == 26 || __liuqin_pid == 56) &&
-+			    liuqin_ipc_trace_count++ < 600) {
++			if ((__liuqin_pid == 1 || __liuqin_pid == 26 || __liuqin_pid == 56) &&
++			    liuqin_ipc_trace_count++ < 4000) {
 +				printf("LIUQIN IPCS pid=%d id=%u port=0x%llx\n",
 +				    __liuqin_pid, ikm_header(kmsg)->msgh_id,
 +				    (uint64_t)ikm_header(kmsg)->msgh_remote_port);
@@ -42,8 +42,8 @@ index 9771464..607b72e 100644
 +		struct proc *__liuqin_proc = (struct proc *)get_bsdtask_info(current_task());
 +		if (__liuqin_proc != NULL) {
 +			int __liuqin_pid = proc_pid(__liuqin_proc);
-+			if ((__liuqin_pid == 26 || __liuqin_pid == 56) &&
-+			    liuqin_ipc_trace_count++ < 600) {
++			if ((__liuqin_pid == 1 || __liuqin_pid == 26 || __liuqin_pid == 56) &&
++			    liuqin_ipc_trace_count++ < 4000) {
 +				printf("LIUQIN IPCR pid=%d rcv=0x%x port=0x%llx\n",
 +				    __liuqin_pid, rcv_name, (uint64_t)object);
 +			}
