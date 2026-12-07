@@ -18,7 +18,7 @@ index 9771464..607b72e 100644
  
 +	/* LIUQIN: ipc send trace (port object pointer for cross-proc matching) */
 +	{
-+		proc_t __liuqin_proc = (proc_t)get_bsdtask_info(current_task());
++		struct proc *__liuqin_proc = (struct proc *)get_bsdtask_info(current_task());
 +		if (__liuqin_proc != NULL) {
 +			int __liuqin_pid = proc_pid(__liuqin_proc);
 +			if ((__liuqin_pid == 26 || __liuqin_pid == 56) &&
@@ -39,7 +39,7 @@ index 9771464..607b72e 100644
  
 +	/* LIUQIN: ipc recv trace (port object pointer for cross-proc matching) */
 +	{
-+		proc_t __liuqin_proc = (proc_t)get_bsdtask_info(current_task());
++		struct proc *__liuqin_proc = (struct proc *)get_bsdtask_info(current_task());
 +		if (__liuqin_proc != NULL) {
 +			int __liuqin_pid = proc_pid(__liuqin_proc);
 +			if ((__liuqin_pid == 26 || __liuqin_pid == 56) &&
