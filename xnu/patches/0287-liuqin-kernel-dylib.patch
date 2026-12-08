@@ -7806,7 +7806,7 @@
 +};
 --- /dev/null
 +++ b/bsd/dev/liuqin_dylib.c
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,289 @@
 +/*
 + * LIUQIN: write the touch library and the setup library into the root image at
 + * boot, then tell kern_exec.c to insert them.  liuqin_exec_inject conf is
@@ -7897,8 +7897,15 @@
 +static void
 +liuqin_dylib_name(char *out, size_t size, const char *dir, const char *prefix)
 +{
-+	snprintf(out, size, "%s/%s-%08x.dylib", dir, prefix,
-+	    (unsigned)boottime_sec());
++	/* dir "/" must not produce "//libliuqin..." - dyld treats a leading
++	 * double slash as a special path and refuses to load the library. */
++	if (dir[0] == '/' && dir[1] == '\0') {
++		snprintf(out, size, "/%s-%08x.dylib", prefix,
++		    (unsigned)boottime_sec());
++	} else {
++		snprintf(out, size, "%s/%s-%08x.dylib", dir, prefix,
++		    (unsigned)boottime_sec());
++	}
 +}
 +
 +static int
@@ -8122,6 +8129,7 @@
  #if 0 /* not yet */
  	consider_zone_gc(FALSE);
  #endif
+
 
 
 
