@@ -30,3 +30,20 @@ jobs:
           name: liuqin-springboard
           path: liuqin-springboard
           retention-days: 7
+      - name: Build libliuqinsetup.dylib
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -mios-version-min=16.0 \
+            -isysroot "$SDK" -O2 -fPIC -dynamiclib \
+            -install_name /usr/lib/libliuqinsetup.dylib \
+            -framework Foundation \
+            -o libliuqinsetup.dylib host/liuqin_setup_inject.m
+          codesign --force --sign - libliuqinsetup.dylib 2>/dev/null || true
+          file libliuqinsetup.dylib
+          shasum -a 256 libliuqinsetup.dylib
+          ls -la libliuqinsetup.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libliuqinsetup
+          path: libliuqinsetup.dylib
+          retention-days: 7

@@ -13,10 +13,16 @@
  */
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <unistd.h>
+
+/* stderr goes wherever launchd points it (usually /dev/null), so every line
+ * also lands in this file - it is the only way to see whether the patches
+ * ran at all. */
+#define LIUQIN_LOG "/private/var/tmp/liuqin-setup.log"
 
 static void
 say(const char *format, ...)
@@ -32,6 +38,36 @@ say(const char *format, ...)
 		n = (int)sizeof line - 1;
 	}
 	write(2, line, (size_t)n);
+	int fd = open(LIUQIN_LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
+	if (fd >= 0) {
+		(void)write(fd, line, (size_t)n);
+		(void)close(fd);
+	}
+}
+
+/* Dump every instance method of a class into the log: the next patch round
+ * needs the real selector names on this exact root. */
+static void
+dump_methods(const char *class_name)
+{
+	Class cls = objc_getClass(class_name);
+
+	if (cls == Nil) {
+		say("liuqin setup: class %s: NOT FOUND\n", class_name);
+		return;
+	}
+	unsigned int count = 0;
+	Method *methods = class_copyMethodList(cls, &count);
+
+	say("liuqin setup: class %s: %u instance methods\n", class_name, count);
+	for (unsigned int i = 0; i < count; i++) {
+		SEL sel = method_getName(methods[i]);
+
+		say("liuqin setup:   %s %s\n", class_name, sel_getName(sel));
+	}
+	if (methods != NULL) {
+		free(methods);
+	}
 }
 
 #define LOCKDOWN_STATE(manager) (*(int *)((char *)(manager) + 8))
@@ -57,7 +93,7 @@ set_setup_required_reason(id self, SEL selector, long reason)
 	}
 }
 
-static int patched_activation, patched_reason;
+static int patched_activation, patched_reason, dumped_setup;
 
 static void
 patch_classes(void)
@@ -70,6 +106,10 @@ patch_classes(void)
 			method_setImplementation(activation, (IMP)setup_activation_state);
 			patched_activation = 1;
 			say("liuqin setup: SBLockdownManager activation patched\n");
+		} else {
+			say("liuqin setup: SBLockdownManager %s, method %s\n",
+			    lock != Nil ? "found" : "NOT FOUND",
+			    activation != NULL ? "found" : "NOT FOUND");
 		}
 	}
 	if (!patched_reason) {
@@ -81,6 +121,10 @@ patch_classes(void)
 			method_setImplementation(reason, (IMP)set_setup_required_reason);
 			patched_reason = 1;
 			say("liuqin setup: SBSetupManager reason patched\n");
+		} else {
+			say("liuqin setup: SBSetupManager %s, method %s\n",
+			    setup != Nil ? "found" : "NOT FOUND",
+			    reason != NULL ? "found" : "NOT FOUND");
 		}
 	}
 }
@@ -94,9 +138,18 @@ image_added(const struct mach_header *header __unused, intptr_t slide __unused)
 __attribute__((constructor)) static void
 liuqin_setup_init(void)
 {
-	say("liuqin setup: loaded\n");
+	say("liuqin setup: loaded into %s (pid %d)\n", getprogname(), getpid());
 	patch_classes();
 	_dyld_register_func_for_add_image(image_added);
 	say("liuqin setup: activation %s, setup reason %s\n",
 	    patched_activation ? "patched" : "not yet", patched_reason ? "patched" : "not yet");
+	/* One-shot method inventory of the Setup assistant, for the next patch
+	 * round.  Runs in whatever process we are in; in SpringBoard the classes
+	 * are simply absent and the log says so. */
+	if (!dumped_setup) {
+		dumped_setup = 1;
+		dump_methods("SetupController");
+		dump_methods("ActivationController");
+		dump_methods("SBSetupManager");
+	}
 }
