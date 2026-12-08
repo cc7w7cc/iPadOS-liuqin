@@ -1,6 +1,6 @@
 --- a/bsd/kern/liuqin_amfi.c
 +++ b/bsd/kern/liuqin_amfi.c
-@@ -331,15 +331,30 @@
+@@ -351,15 +351,30 @@
  	} args;
  	uint64_t flags = AMFI_DYLD_OUTPUT_ALLOW_ALL;
  	uint64_t state = AMFI_BOOTARG_STATE_NOT_ENFORCING;

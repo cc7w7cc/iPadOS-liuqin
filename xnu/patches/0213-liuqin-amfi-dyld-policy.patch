@@ -1,6 +1,6 @@
 --- a/bsd/kern/liuqin_amfi.c
 +++ b/bsd/kern/liuqin_amfi.c
-@@ -304,9 +304,59 @@
+@@ -304,9 +304,79 @@
  		return 0;
  	}
  }
@@ -19,7 +19,10 @@
 + */
 +#define AMFI_SYSCALL_CHECK_DYLD_POLICY  0x5a
 +#define AMFI_SYSCALL_QUERY_BOOTARG_STATE 0x60
-+#define AMFI_DYLD_OUTPUT_ALLOW_ALL      0xffULL
++#define AMFI_SYSCALL_CONSTRAINT_MATCH   0x66
++/* 0x1ff not 0xff: bit 8 (set since Darwin 17) is what lets dyld use its
++ * development environment variables, DYLD_INSERT_LIBRARIES among them. */
++#define AMFI_DYLD_OUTPUT_ALLOW_ALL      0x1ffULL
 +#define AMFI_BOOTARG_STATE_NOT_ENFORCING 0x86ULL
  
 +static int
@@ -44,6 +47,23 @@
 +	if (call == AMFI_SYSCALL_QUERY_BOOTARG_STATE) {
 +		return copyout(&state, arg, sizeof(state));
 +	}
++	if (call == AMFI_SYSCALL_CONSTRAINT_MATCH) {
++		struct {
++			uint8_t     token[32];
++			user_addr_t constraint;
++			uint32_t    constraint_size;
++			uint32_t    pad;
++			user_addr_t result;
++			uint32_t    result_size;
++		} match;
++		uint32_t matched = 0;
++
++		error = copyin(arg, &match, sizeof(match));
++		if (error == 0 && match.result != 0 && match.result_size >= sizeof(matched)) {
++			error = copyout(&matched, match.result, sizeof(matched));
++		}
++		return error;
++	}
 +	if (call != AMFI_SYSCALL_CHECK_DYLD_POLICY) {
 +		return ENOPOLICY;
 +	}
@@ -60,7 +80,7 @@
  };
  
  /*
-@@ -360,7 +410,8 @@
+@@ -360,7 +430,8 @@
  static mac_policy_handle_t liuqin_sandbox_mac_handle;
  
  static struct mac_policy_conf liuqin_amfi_mac_conf = {
