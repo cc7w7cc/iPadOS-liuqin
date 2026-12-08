@@ -3171,7 +3171,7 @@
 +};
 --- /dev/null
 +++ b/bsd/dev/liuqin_dylib.c
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,257 @@
 +/*
 + * LIUQIN: put the touch library into the root image at boot, then tell
 + * kern_exec.c to insert it into backboardd.
@@ -3314,6 +3314,49 @@
 +	return 0;
 +}
 +
++/* LIUQIN: the first-boot erase migration deadlocks inside CoreLocationMigrator:
++ * datamigrator stackshots the plugin after ~170 minutes and SpringBoard
++ * turnstile-waits on datamigrator forever, so the boot never reaches the
++ * desktop.  Removing the migrator's executable makes datamigrator skip the
++ * plugin and finish.  The root volume is only writable from inside XNU on this
++ * port, so this runs right after the root is mounted, before launchd starts
++ * datamigrator. */
++static const char liuqin_migrator_exe[] =
++    "/System/Library/DataClassMigrators/CoreLocationMigrator.migrator/"
++    "CoreLocationMigrator";
++
++static void
++liuqin_disable_migrator(void)
++{
++	vfs_context_t ctx = vfs_context_current();
++	struct nameidata nd;
++	int error;
++
++	NDINIT(&nd, DELETE, OP_UNLINK, WANTPARENT, UIO_SYSSPACE,
++	    CAST_USER_ADDR_T(liuqin_migrator_exe), ctx);
++	error = namei(&nd);
++	if (error != 0) {
++		printf("LIUQIN MIGR: lookup %s failed (%d)\n",
++		    liuqin_migrator_exe, error);
++		return;
++	}
++	error = VNOP_REMOVE(nd.ni_dvp, nd.ni_vp, &nd.ni_cnd,
++	    VNODE_REMOVE_SKIP_NAMESPACE_EVENT, ctx);
++	if (error == 0) {
++		printf("LIUQIN MIGR: removed %s\n", liuqin_migrator_exe);
++	} else {
++		printf("LIUQIN MIGR: remove %s failed (%d)\n",
++		    liuqin_migrator_exe, error);
++	}
++	/* nameidone has to happen before we vnode_put(dvp): it may need to
++	 * release the fs_nodelock on the dvp. */
++	nameidone(&nd);
++	vnode_put(nd.ni_dvp);
++	if (nd.ni_vp) {
++		vnode_put(nd.ni_vp);
++	}
++}
++
 +/* One pass over the candidate directories.  Returns true once the library is
 + * on disk and the injection path is published. */
 +static bool
@@ -3364,6 +3407,10 @@
 +liuqin_dylib_start(void)
 +{
 +	thread_t thread;
++
++	/* Kill the migrator that deadlocks the first-boot erase migration,
++	 * before launchd gets a chance to start datamigrator. */
++	liuqin_disable_migrator();
 +
 +	if (dylib_done) {
 +		return;
