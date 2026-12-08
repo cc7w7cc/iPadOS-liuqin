@@ -7806,7 +7806,7 @@
 +};
 --- /dev/null
 +++ b/bsd/dev/liuqin_dylib.c
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,282 @@
 +/*
 + * LIUQIN: write the touch library and the setup library into the root image at
 + * boot, then tell kern_exec.c to insert them.  liuqin_exec_inject conf is
@@ -7870,11 +7870,14 @@
 +/* Called from liuqin_ufs.c right after the root is mounted. */
 +void liuqin_dylib_start(void);
 +
-+/* Where the library is written: the first one that accepts it wins.  mobile's
-+ * own cache directory exists as soon as the root is up and is writable by the
-+ * user backboardd runs as; the /var/tmp variants cover a root that has not
-+ * created the cache directory yet. */
++/* Where the libraries are written.  The root "/" is first and is writable the
++ * instant the root is mounted, so exec_inject is published before launchd
++ * spawns backboardd/SpringBoard.  The /var variants are fallbacks only: the
++ * directories under /var are created by userland *after* launchd starts, and a
++ * library written there would be too late - the first SpringBoard exec would
++ * already have missed the injection. */
 +static const char *const dylib_dirs[] = {
++	"/",
 +	"/private/var/mobile/Library/Caches",
 +	"/private/var/tmp",
 +	"/var/tmp",
@@ -8119,5 +8122,6 @@
  #if 0 /* not yet */
  	consider_zone_gc(FALSE);
  #endif
+
 
 
