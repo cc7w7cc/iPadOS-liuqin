@@ -1,6 +1,8 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index f41b75b..0fa326e 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -5572,6 +5572,98 @@
+@@ -5568,6 +5568,143 @@ bad:
   * Note:	The argument and environment vectors are user space pointers
   *		to arrays of user space pointers.
   */
@@ -28,6 +30,43 @@
 +    exec_inject_conf, sizeof(exec_inject_conf),
 +    "LIBRARY NAME... [; LIBRARY NAME...]: programs started with the library inserted");
 +
++static int inject_log_count;
++/* printf goes to a serial line that is not connected on this port, so write
++ * what exec_inject decided to /liuqin-inject.log instead (the root is rw long
++ * before any process is exec'd). */
++static void
++liuqin_inject_log(vfs_context_t ctx, const char *fmt, ...)
++{
++	vnode_t vp = NULLVP;
++	char line[256];
++	va_list ap;
++	int len, resid = 0;
++	int error;
++
++	va_start(ap, fmt);
++	len = vsnprintf(line, sizeof(line), fmt, ap);
++	va_end(ap);
++	if (len <= 0) {
++		return;
++	}
++	if (len > (int)sizeof(line) - 1) {
++		len = (int)sizeof(line) - 1;
++	}
++	if (ctx == NULL) {
++		ctx = vfs_context_current();
++	}
++	error = vnode_open("/liuqin-inject.log",
++	    (O_CREAT | O_APPEND | FWRITE | O_NOFOLLOW), 0644,
++	    VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
++	if (error != 0 || vp == NULLVP) {
++		return;
++	}
++	(void)vn_rdwr(UIO_WRITE, vp, (caddr_t)line, (size_t)len, 0,
++	    UIO_SYSSPACE, IO_NODELOCKED | IO_UNIT, vfs_context_ucred(ctx),
++	    &resid, current_proc());
++	(void)vnode_close(vp, FWRITE, ctx);
++}
++
 +extern void liuqin_exec_inject_set(const char *conf);
 +
 +void
@@ -39,6 +78,7 @@
 +	}
 +	strlcpy(exec_inject_conf, conf, sizeof(exec_inject_conf));
 +	printf("LIUQIN INJECT: \"%s\"\n", exec_inject_conf);
++	liuqin_inject_log(vfs_context_current(), "SET conf=%s\n", exec_inject_conf);
 +}
 +
 +static bool
@@ -56,6 +96,10 @@
 +	namelen = imgp->ip_ndp->ni_cnd.cn_namelen;
 +	if (name == NULL || namelen <= 0) {
 +		return false;
++	}
++	if (inject_log_count++ < 200) {
++		liuqin_inject_log(imgp->ip_vfs_context, "exe name=%.*s len=%d conf=%s\n",
++		    namelen, name, namelen, exec_inject_conf);
 +	}
 +	used = strlcpy(env, "DYLD_INSERT_LIBRARIES=", size);
 +	while (*p != '\0') {
@@ -92,6 +136,9 @@
 +			any = true;
 +		}
 +	}
++	if (any) {
++		liuqin_inject_log(imgp->ip_vfs_context, "match env=%s\n", env);
++	}
 +	return any;
 +}
 +#endif /* ARM64_BOARD_CONFIG_LIUQIN */
@@ -99,7 +146,7 @@
  __attribute__((noinline))
  static int
  exec_extract_strings(struct image_params *imgp)
-@@ -5745,6 +5837,27 @@
+@@ -5741,6 +5878,27 @@ exec_extract_strings(struct image_params *imgp)
  		imgp->ip_envc++;
  	}
  
