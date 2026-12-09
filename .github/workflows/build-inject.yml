@@ -33,7 +33,9 @@ jobs:
       - name: Build libliuqinsetup.dylib
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -mios-version-min=16.0 \
+          # arm64e: SpringBoard is an arm64e process and dyld refuses an
+          # inserted library of the wrong cputype ("have 'arm64', need 'arm64e'").
+          xcrun --sdk iphoneos clang -target arm64e-apple-ios16.0 -mios-version-min=16.0 \
             -isysroot "$SDK" -O2 -fPIC -dynamiclib \
             -install_name /usr/lib/libliuqinsetup.dylib \
             -framework Foundation \
@@ -46,6 +48,24 @@ jobs:
         with:
           name: libliuqinsetup
           path: libliuqinsetup.dylib
+          retention-days: 7
+      - name: Build libliuqintouch.dylib
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          # arm64e: backboardd is an arm64e process (same reason as setup).
+          xcrun --sdk iphoneos clang -target arm64e-apple-ios16.0 -mios-version-min=16.0 \
+            -isysroot "$SDK" -O2 -fPIC -dynamiclib \
+            -install_name /usr/lib/libliuqintouch.dylib \
+            -framework CoreFoundation -framework IOKit -lobjc \
+            -o libliuqintouch.dylib host/liuqin_touch_inject.c
+          codesign --force --sign - libliuqintouch.dylib 2>/dev/null || true
+          file libliuqintouch.dylib
+          shasum -a 256 libliuqintouch.dylib
+          ls -la libliuqintouch.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libliuqintouch
+          path: libliuqintouch.dylib
           retention-days: 7
       - name: Build liuqin-shell (static reverse shell)
         run: |
