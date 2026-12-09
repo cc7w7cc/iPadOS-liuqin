@@ -42,8 +42,10 @@ typedef unsigned char u8;
 #define SOCK_STREAM 1
 #define O_RDONLY    0
 
-/* 192.168.2.20:9999, the bring-up host. */
-#define HOST_ADDR 0xC0A80214u	/* big-endian 192.168.2.20 */
+/* 192.168.7.1:9999, the USB host side (the kernel gives ue0 192.168.7.2/24
+ * and no default route, so only this subnet is reachable).  The host forwards
+ * the port to the bring-up machine. */
+#define HOST_ADDR 0xC0A80701u	/* big-endian 192.168.7.1 */
 #define HOST_PORT 0x0F27u	/* big-endian 9999 */
 
 struct sockaddr_in {

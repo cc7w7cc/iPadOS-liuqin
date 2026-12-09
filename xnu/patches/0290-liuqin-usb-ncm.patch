@@ -11,9 +11,10 @@
  #define UD_FRAME_MAX    0x800
  #define UD_SIZE         0x4000
  
-@@ -341,6 +343,8 @@
+@@ -341,7 +343,9 @@
  	unsigned    txq_head, txq_count;
  	bool        tx_busy;
+ 	bool        int_busy;       /* notification TRB pending in ep2 IN */
  	uint64_t    rx_frames, tx_frames;
 +	uint16_t    ntb_seq;            /* NCM NTB sequence, wraps */
 +	bool        filter_set;         /* host sent SET_ETHERNET_PACKET_FILTER */

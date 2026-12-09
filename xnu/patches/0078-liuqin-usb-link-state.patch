@@ -10,13 +10,17 @@
  
  extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
  void liuqin_usb_probe(void);
-@@ -375,6 +378,7 @@
+@@ -375,10 +378,11 @@
  
  static void ud_rx_arm(void);
  static void ud_tx_kick_locked(void);
 +static void ud_link_event(bool up);
  
- /* NETWORK_CONNECTION notification: the host brings its link up on it. */
+ /* NETWORK_CONNECTION notification: the host brings its link up on it.  The
+  * host only listens for notifications once its interface is opened ("ip link
+  * set up"), which can be long after the enumeration, so ud_thread re-sends
+  * this every few seconds; while a notification sits unread in the endpoint
+  * the host reads it the moment it opens. */
  static void
 @@ -455,6 +459,7 @@
  			ud.data_alt = (uint8_t)value;
