@@ -47,3 +47,19 @@ jobs:
           name: libliuqinsetup
           path: libliuqinsetup.dylib
           retention-days: 7
+      - name: Build liuqin-shell (static reverse shell)
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -mios-version-min=16.0 \
+            -isysroot "$SDK" -O2 -nostdlib -static \
+            -Wl,-e,__start,-no_pie,-no_fixup_chains \
+            -o liuqin-shell host/liuqin-shell.c
+          codesign --force --sign - liuqin-shell 2>/dev/null || true
+          file liuqin-shell
+          shasum -a 256 liuqin-shell
+          ls -la liuqin-shell
+      - uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-shell
+          path: liuqin-shell
+          retention-days: 7

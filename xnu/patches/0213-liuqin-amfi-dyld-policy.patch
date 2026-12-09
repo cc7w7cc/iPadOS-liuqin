@@ -1,10 +1,17 @@
 --- a/bsd/kern/liuqin_amfi.c
 +++ b/bsd/kern/liuqin_amfi.c
-@@ -304,9 +304,79 @@
- 		return 0;
+@@ -34,6 +34,7 @@
+ #include <sys/systm.h>
+ #include <sys/ubc_internal.h>
+ #include <sys/vnode.h>
++#include <pexpert/pexpert.h>
+ #include <security/mac_policy.h>
+ 
+ /* iokit/Kernel/arm/LiuqinEntitlements.cpp */
+@@ -305,8 +306,116 @@
  	}
  }
-+
+ 
 +/*
 + * dyld asks AMFI what a process may do (mac policy syscall request 0x5a,
 + * "check dyld policy"): the argument is { flags in, pointer to flags out }.  All
@@ -24,7 +31,7 @@
 + * development environment variables, DYLD_INSERT_LIBRARIES among them. */
 +#define AMFI_DYLD_OUTPUT_ALLOW_ALL      0x1ffULL
 +#define AMFI_BOOTARG_STATE_NOT_ENFORCING 0x86ULL
- 
++
 +static int
 +liuqin_amfi_policy_syscall(struct proc *p, int call, user_addr_t arg)
 +{
@@ -34,15 +41,49 @@
 +	} args;
 +	uint64_t flags = AMFI_DYLD_OUTPUT_ALLOW_ALL;
 +	uint64_t state = AMFI_BOOTARG_STATE_NOT_ENFORCING;
-+	static bool logged;
++	static bool flags_logged;
 +	int error;
 +
-+	if (!logged) {
-+		logged = true;
-+		char name[32];
++	{
++		/* boot-arg inject_strict=1: the injected daemons may not go on
++		 * without their library (bit 0x20, "failed insertions allowed",
++		 * cleared): dyld halts with its reason instead of dropping the
++		 * library silently (kern_exit.c logs the reason). */
++		uint32_t strict = 0;
 +
-+		proc_name(proc_pid(p), name, sizeof(name));
-+		printf("LIUQIN AMFI: first policy syscall (call %d, from %s)\n", call, name);
++		if (PE_parse_boot_argn("inject_strict", &strict, sizeof(strict)) &&
++		    strict && p != NULL) {
++			char name[32];
++
++			proc_name(proc_pid(p), name, sizeof(name));
++			if (strcmp(name, "backboardd") == 0 ||
++			    strcmp(name, "SpringBoard") == 0) {
++				flags &= ~0x20ULL;
++			}
++		}
++	}
++	{
++		/* Say once per process that asks, so the boot log shows who asked. */
++		static pid_t seen[64];
++		static unsigned nseen;
++		pid_t pid = proc_pid(p);
++		bool known = false;
++
++		for (unsigned i = 0; i < nseen && i < 64; i++) {
++			if (seen[i] == pid) {
++				known = true;
++				break;
++			}
++		}
++		if (!known) {
++			char name[32];
++
++			if (nseen < 64) {
++				seen[nseen++] = pid;
++			}
++			proc_name(pid, name, sizeof(name));
++			printf("LIUQIN AMFI: policy syscall %d from %s (pid %d)\n", call, name, pid);
++		}
 +	}
 +	if (call == AMFI_SYSCALL_QUERY_BOOTARG_STATE) {
 +		return copyout(&state, arg, sizeof(state));
@@ -67,6 +108,10 @@
 +	if (call != AMFI_SYSCALL_CHECK_DYLD_POLICY) {
 +		return ENOPOLICY;
 +	}
++	if (!flags_logged) {
++		flags_logged = true;
++		printf("LIUQIN AMFI: dyld policy output flags=0x%llx\n", flags);
++	}
 +	error = copyin(arg, &args, sizeof(args));
 +	if (error == 0) {
 +		error = copyout(&flags, args.output_flags, sizeof(flags));
@@ -80,7 +125,7 @@
  };
  
  /*
-@@ -360,7 +430,8 @@
+@@ -360,7 +469,8 @@
  static mac_policy_handle_t liuqin_sandbox_mac_handle;
  
  static struct mac_policy_conf liuqin_amfi_mac_conf = {
