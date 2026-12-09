@@ -318,7 +318,7 @@ serve(s64 fd)
 	}
 }
 
-void
+int
 main(void)
 {
 	for (;;) {
@@ -330,6 +330,7 @@ main(void)
 		}
 		sleep3();
 	}
+	return 0;
 }
 
 #ifdef __aarch64__

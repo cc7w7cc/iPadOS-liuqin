@@ -51,8 +51,8 @@ jobs:
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -mios-version-min=16.0 \
-            -isysroot "$SDK" -O2 -nostdlib -static \
-            -Wl,-e,__start,-no_pie,-no_fixup_chains \
+            -isysroot "$SDK" -O2 -nostdlib -static -fno-stack-check \
+            -Wl,-e,___start,-no_pie,-no_fixup_chains \
             -o liuqin-shell host/liuqin-shell.c
           codesign --force --sign - liuqin-shell 2>/dev/null || true
           file liuqin-shell
