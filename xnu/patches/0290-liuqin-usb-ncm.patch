@@ -143,7 +143,7 @@
  				ud_notify_connected();
  				ud_link_event(true);
  			}
-@@ -638,28 +716,116 @@
+@@ -638,28 +716,118 @@
  }
  
  /* Start the next queued frame if the IN endpoint is idle. ud.lock held. */
@@ -153,25 +153,26 @@
 + * that say where each datagram sits, then the datagrams, all padded to a
 + * 4-byte boundary.
 + *
-+ *   NTB header (12 bytes, little endian)
-+ *     0  wNDPIndex       offset of the first NDP, from the NTB start
-+ *     4  wHeaderLength   length of the NTB header
++ *   NTH16 header (12 bytes, little endian)
++ *     0  dwSignature     "NCMH"
++ *     4  wHeaderLength   length of the NTB header (12)
 + *     6  wSequence       wraps at 65535
 + *     8  wBlockLength    whole NTB length
-+ *    10  wFpIndex        offset of the datagram area (0 = no padding)
++ *    10  wNdpIndex       offset of the first NDP, from the NTB start
 + *
-+ *   NDP16 (4 bytes per datagram, then a 4-byte terminator)
-+ *     0  wLength         length of this NDP in bytes
-+ *     2  wNextNdpIndex   offset of the next NDP, 0 = last
-+ *     4  wDatagramIndex  offset of a datagram from the NTB start
-+ *     6  wDatagramLength
++ *   NDP16 (little endian, located at wNdpIndex)
++ *     0  dwSignature     "NCM0"
++ *     4  wLength         length of this NDP in bytes
++ *     6  wNextNdpIndex   offset of the next NDP, 0 = last
++ *     8  wDatagramIndex  offset of a datagram from the NTB start
++ *    10  wDatagramLength
++ *     ... (4 bytes per datagram, terminated by {0, 0})
 + *
 + * Only the send direction is framed: this link carries the console, so the
 + * phone transmits and the host does not have to answer.
 + */
 +#define NCM_NTB_HDR     12
-+#define NCM_NDP_HDR     4
-+#define NCM_NDP_TERM    4
++#define NCM_NDP_HDR     8               /* dwSignature + wLength + wNextNdpIndex */
 +#define NCM_MAX_DGRAM   8               /* datagrams per NTB */
 +
  static void
@@ -234,13 +235,15 @@
 -		if ((len % 512) == 0) {
 -			((uint8_t *)(ud.dma + UD_TX))[len++] = 0;
 +
-+		/* NDP header, terminator, then the block length and the NTB header */
++		/* NDP header ("NCM0" + wLength + wNextNdpIndex), then the terminator */
 +		{
 +			uint32_t ndp_len = NCM_NDP_HDR + (count + 1) * 4;
 +
-+			out[ndp_off + 0] = (uint8_t)ndp_len;
-+			out[ndp_off + 1] = (uint8_t)(ndp_len >> 8);
-+			out[ndp_off + 2] = 0; out[ndp_off + 3] = 0;
++			out[ndp_off + 0] = 'N'; out[ndp_off + 1] = 'C';
++			out[ndp_off + 2] = 'M'; out[ndp_off + 3] = '0';
++			out[ndp_off + 4] = (uint8_t)ndp_len;
++			out[ndp_off + 5] = (uint8_t)(ndp_len >> 8);
++			out[ndp_off + 6] = 0; out[ndp_off + 7] = 0;
 +		}
 +		{
 +			uint32_t e = ndp_off + NCM_NDP_HDR + count * 4;
@@ -250,13 +253,12 @@
 +		while (pos & 3) {
 +			out[pos++] = 0;
 +		}
-+		out[0] = (uint8_t)ndp_off;  out[1] = 0;
-+		out[2] = 0;                 out[3] = 0;
-+		out[4] = (uint8_t)NCM_NTB_HDR; out[5] = 0;
-+		out[6] = (uint8_t)ud.ntb_seq;  out[7] = (uint8_t)(ud.ntb_seq >> 8);
++		out[0] = 'N'; out[1] = 'C'; out[2] = 'M'; out[3] = 'H';
++		out[4] = (uint8_t)NCM_NTB_HDR; out[5] = 0;             /* wHeaderLength */
++		out[6] = (uint8_t)ud.ntb_seq; out[7] = (uint8_t)(ud.ntb_seq >> 8);
 +		ud.ntb_seq++;
-+		out[8] = (uint8_t)pos;      out[9] = (uint8_t)(pos >> 8);
-+		out[10] = 0;               out[11] = 0;       /* wFpIndex: no padding */
++		out[8] = (uint8_t)pos;      out[9] = (uint8_t)(pos >> 8); /* wBlockLength */
++		out[10] = (uint8_t)ndp_off; out[11] = 0;             /* wNdpIndex */
 +
 +		/*
 +		 * A transfer of a multiple of 512 bytes needs a zero-length packet
