@@ -13623,7 +13623,7 @@
 +}
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -109,6 +110,7 @@
+@@ -109,6 +109,7 @@
  bsd/dev/liuqin_sample.c			standard
  bsd/dev/liuqin_touch.c			standard
  bsd/dev/liuqin_input.c			standard
@@ -13633,7 +13633,7 @@
  bsd/dev/munge.c 			optional config_requires_u32_munging
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -1064,10 +1078,24 @@
+@@ -1064,6 +1064,20 @@
  	}
  #endif
  
