@@ -39,9 +39,9 @@
 +		if (block_len == 0 || block_len > len) {
 +			block_len = len;
 +		}
-+		if (ndp_off >= 12 && ndp_off + 8 <= block_len) {
++		if (ndp_off >= 12 && ndp_off + 4 <= block_len) {
 +			for (uint32_t i = 0; ; i++) {
-+				uint32_t o = ndp_off + 8 + i * 4;
++				uint32_t o = ndp_off + 4 + i * 4;
 +				uint32_t doff, dlen;
 +				if (o + 4 > block_len) {
 +					break;
