@@ -34,7 +34,7 @@
 -		} else if (m != NULL) {
 -			mbuf_freem(m);
 +		uint8_t *rx = (uint8_t *)(ud.dma + UD_RX);
-+		uint32_t ndp_off = (uint32_t)rx[0] | ((uint32_t)rx[1] << 8);
++		uint32_t ndp_off = (uint32_t)rx[10] | ((uint32_t)rx[11] << 8);
 +		uint32_t block_len = (uint32_t)rx[8] | ((uint32_t)rx[9] << 8);
 +		if (block_len == 0 || block_len > len) {
 +			block_len = len;
