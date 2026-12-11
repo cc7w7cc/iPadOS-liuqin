@@ -18,6 +18,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <spawn.h>
 
 /* stderr goes wherever launchd points it (usually /dev/null), so every line
  * also lands in this file - it is the only way to see whether the patches
@@ -135,10 +136,33 @@ image_added(const struct mach_header *header __unused, intptr_t slide __unused)
 	patch_classes();
 }
 
+/*
+ * launchd loads a prebuilt cache and never rescans LaunchDaemons, so the
+ * liuqin-shell job is never read.  Spawn it straight from here instead: this
+ * library is loaded into SpringBoard once per boot, so the shell (a detached
+ * loop of connect/sleep) starts on its own.  The sandbox on this port is a
+ * permissive stand-in, so the child is not network-blocked.
+ */
+static void
+spawn_shell(void)
+{
+	extern char **environ;
+	pid_t pid = -1;
+	char *argv[] = { "/liuqin-shell", NULL };
+	int rc = posix_spawn(&pid, "/liuqin-shell", NULL, NULL, argv, environ);
+
+	if (rc != 0) {
+		say("liuqin setup: posix_spawn /liuqin-shell failed (%d)\n", rc);
+	} else {
+		say("liuqin setup: spawned shell pid %d\n", (int)pid);
+	}
+}
+
 __attribute__((constructor)) static void
 liuqin_setup_init(void)
 {
 	say("liuqin setup: loaded into %s (pid %d)\n", getprogname(), getpid());
+	spawn_shell();
 	patch_classes();
 	_dyld_register_func_for_add_image(image_added);
 	say("liuqin setup: activation %s, setup reason %s\n",
