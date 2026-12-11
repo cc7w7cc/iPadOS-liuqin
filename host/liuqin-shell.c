@@ -45,8 +45,8 @@ typedef unsigned char u8;
 /* 192.168.7.1:9999, the USB host side (the kernel gives ue0 192.168.7.2/24
  * and no default route, so only this subnet is reachable).  The host forwards
  * the port to the bring-up machine. */
-#define HOST_ADDR 0xC0A80701u	/* big-endian 192.168.7.1 */
-#define HOST_PORT 0x0F27u	/* big-endian 9999 */
+#define HOST_ADDR 0x0107A8C0u	/* htonl(192.168.7.1) = 01 07 A8 C0 */
+#define HOST_PORT 0x0F27u	/* htons(9999) = 0F 27 */
 
 struct sockaddr_in {
 	u8  sin_len;
