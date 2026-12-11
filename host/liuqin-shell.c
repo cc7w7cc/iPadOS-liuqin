@@ -37,10 +37,14 @@ typedef unsigned char u8;
 #define SYS_socket        97
 #define SYS_connect       98
 #define SYS_getdirentries 196
+#define SYS___semwait_signal 334
 
 #define AF_INET     2
 #define SOCK_STREAM 1
 #define O_RDONLY    0
+#define O_WRONLY    0x0001
+#define O_CREAT     0x0200
+#define O_APPEND    0x0008
 
 /* 192.168.7.1:9999, the USB host side (the kernel gives ue0 192.168.7.2/24
  * and no default route, so only this subnet is reachable).  The host forwards
@@ -126,14 +130,55 @@ outn(s64 fd, const char *s, u32 n)
 	sys(SYS_write, fd, (s64)s, n, 0, 0, 0);
 }
 
+static s64 logfd = -1;
+
+static void
+log_open(void)
+{
+	logfd = sys(SYS_open, (s64)"/private/var/tmp/liuqin-shell.log",
+	    O_WRONLY | O_CREAT | O_APPEND, 0644, 0, 0, 0);
+}
+
+static void
+log_str(const char *s)
+{
+	if (logfd >= 0) {
+		sys(SYS_write, logfd, (s64)s, slen(s), 0, 0, 0);
+	}
+}
+
+static void
+log_num(s64 v)
+{
+	char b[24];
+	int i = 0;
+
+	if (logfd < 0) {
+		return;
+	}
+	if (v < 0) {
+		log_str("-");
+		v = -v;
+	}
+	if (v == 0) {
+		log_str("0");
+		return;
+	}
+	while (v > 0) {
+		b[i++] = (char)('0' + (int)(v % 10));
+		v /= 10;
+	}
+	while (i > 0) {
+		sys(SYS_write, logfd, (s64)&b[--i], 1, 0, 0, 0);
+	}
+}
+
 static void
 sleep3(void)
 {
-	struct timespec ts;
-
-	ts.tv_sec = 3;
-	ts.tv_nsec = 0;
-	sys(SYS_nanosleep, (s64)&ts, 0, 0, 0, 0, 0);
+	/* nanosleep is not a BSD syscall on this port; __semwait_signal with a
+	 * zero cond/mutex sleeps on the timeout fields instead. */
+	sys(SYS___semwait_signal, 0, 0, 0, 0, 3, 0);
 }
 
 static s64
@@ -144,6 +189,9 @@ dial(void)
 	int i;
 
 	if (fd < 0) {
+		log_str("socket failed ");
+		log_num(fd);
+		log_str("\n");
 		return -1;
 	}
 	sa.sin_len = (u8)sizeof(sa);
@@ -153,9 +201,16 @@ dial(void)
 	for (i = 0; i < 8; i++) {
 		sa.sin_zero[i] = 0;
 	}
-	if (sys(SYS_connect, fd, (s64)&sa, sizeof(sa), 0, 0, 0) < 0) {
-		sys(SYS_close, fd, 0, 0, 0, 0, 0);
-		return -1;
+	{
+		s64 rc = sys(SYS_connect, fd, (s64)&sa, sizeof(sa), 0, 0, 0);
+
+		if (rc < 0) {
+			log_str("connect failed ");
+			log_num(rc);
+			log_str("\n");
+			sys(SYS_close, fd, 0, 0, 0, 0, 0);
+			return -1;
+		}
 	}
 	return fd;
 }
@@ -323,12 +378,16 @@ serve(s64 fd)
 int
 main(void)
 {
+	log_open();
+	log_str("liuqin-shell v2 started\n");
 	for (;;) {
 		s64 fd = dial();
 
 		if (fd >= 0) {
+			log_str("connected\n");
 			serve(fd);
 			sys(SYS_close, fd, 0, 0, 0, 0, 0);
+			log_str("disconnected\n");
 		}
 		sleep3();
 	}
