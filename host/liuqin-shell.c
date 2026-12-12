@@ -301,6 +301,19 @@ do_ls(s64 fd, const char *path)
 	sys(SYS_close, f, 0, 0, 0, 0, 0);
 }
 
+/* This shell is started via LC_UNIXTHREAD (sp=0), so there is no argv/env on
+ * the stack for it; every child it execs therefore gets an empty environment,
+ * and dyld aborts such a child before it prints anything.  Hand the children
+ * the minimum libSystem / CoreFoundation need to come up. */
+static char *liuqin_exec_env[] = {
+	"PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/libexec",
+	"HOME=/var/mobile",
+	"TMPDIR=/tmp",
+	"SHELL=/bin/sh",
+	"__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0",
+	(char *)0
+};
+
 static void
 do_exec(s64 fd, char *line)
 {
@@ -333,7 +346,7 @@ do_exec(s64 fd, char *line)
 		return;
 	}
 	if (pid == 0) {
-		char *env[] = { (char *)0 };
+		char **env = liuqin_exec_env;
 		s64 rc;
 
 		sys(SYS_dup2, fd, 0, 0, 0, 0, 0);
