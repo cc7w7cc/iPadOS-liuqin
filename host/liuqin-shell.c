@@ -65,13 +65,21 @@ struct timespec {
 	s64 tv_nsec;
 };
 
-/* getdirentries buffer entry: d_ino d_seekoff d_reclen d_namlen d_type d_name */
+/* getdirentries buffer entry.  The kernel builds struct dirent with
+ * __DARWIN_64_BIT_INO_T==0 (see cdefs.h: KERNEL forces it off), so it is the
+ * 32-bit-inode layout, not the userland 64-bit one:
+ *
+ *   ino_t d_ino      -> u32   (not u64, and there is no d_seekoff)
+ *   u16    d_reclen
+ *   u8     d_type
+ *   u8     d_namlen   (one byte, not two)
+ *   char   d_name[]
+ */
 struct diren {
-	u64 d_ino;
-	u64 d_seekoff;
+	u32 d_ino;
 	u16 d_reclen;
-	u16 d_namlen;
 	u8  d_type;
+	u8  d_namlen;
 	char d_name[1];
 };
 
@@ -363,14 +371,17 @@ serve(s64 fd)
 		} else if (line[0] == 'c' && line[1] == 'a' && line[2] == 't' &&
 		    line[3] == ' ') {
 			do_cat(fd, line + 4);
-		} else if (line[0] == 'l' && line[1] == 's' && line[2] == ' ') {
-			do_ls(fd, line + 3);
+		} else if (line[0] == 'l' && line[1] == 's' &&
+		    (line[2] == '\0' || line[2] == ' ')) {
+			do_ls(fd, line[2] == ' ' ? line + 3 : "/");
+		} else if (line[0] == 'p' && line[1] == 'w' && line[2] == 'd') {
+			out(fd, "/\n");
 		} else if (line[0] == 'q' && line[1] == 'u' && line[2] == 'i' &&
 		    line[3] == 't') {
 			return;
 		} else {
 			out(fd, "commands: exec <path> [args] | cat <path> | "
-			    "ls <dir> | quit\n");
+			    "ls [dir] | pwd | quit\n");
 		}
 	}
 }
