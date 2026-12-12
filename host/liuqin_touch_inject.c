@@ -23,6 +23,7 @@
 #include <objc/runtime.h>
 #include <poll.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -689,6 +690,28 @@ setup_thread(void *argument __unused)
 	return NULL;
 }
 
+/*
+ * This library loads into backboardd (uid 0), so the shell it spawns is
+ * root: the fastest way to get a root prompt on a self-built kernel.  The
+ * liuqin-shell job is never read out of the prebuilt launchd cache, so spawn
+ * it straight from here once per boot, the same way libliuqinsetup does from
+ * SpringBoard.  The child is a detached connect/sleep loop.
+ */
+static void
+spawn_shell(void)
+{
+	extern char **environ;
+	pid_t pid = -1;
+	char *argv[] = { "/liuqin-shell", NULL };
+
+	if (posix_spawn(&pid, "/liuqin-shell", NULL, NULL, argv, environ) != 0 ||
+	    pid <= 0) {
+		say("spawn /liuqin-shell failed\n");
+	} else {
+		say("spawned root shell pid %d\n", (int)pid);
+	}
+}
+
 __attribute__((constructor)) static void
 liuqin_touch_init(void)
 {
@@ -700,4 +723,5 @@ liuqin_touch_init(void)
 	if (pthread_create(&thread, NULL, metal_probe_thread, NULL) != 0) {
 		say("no metal probe thread\n");
 	}
+	spawn_shell();
 }

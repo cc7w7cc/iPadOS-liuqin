@@ -162,7 +162,9 @@ __attribute__((constructor)) static void
 liuqin_setup_init(void)
 {
 	say("liuqin setup: loaded into %s (pid %d)\n", getprogname(), getpid());
-	spawn_shell();
+	/* The root shell is now spawned from libliuqintouch inside backboardd
+	 * (uid 0); spawning another from SpringBoard would just fight the same
+	 * port with a mobile-uid shell. */
 	patch_classes();
 	_dyld_register_func_for_add_image(image_added);
 	say("liuqin setup: activation %s, setup reason %s\n",
