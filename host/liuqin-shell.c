@@ -37,6 +37,10 @@ typedef unsigned char u8;
 #define SYS_socket        97
 #define SYS_connect       98
 #define SYS_getdirentries 196
+#define SYS_getuid        197
+#define SYS_getgid        207
+#define SYS_geteuid       25
+#define SYS_getegid       43
 #define SYS___semwait_signal 334
 
 #define AF_INET     2
@@ -136,6 +140,43 @@ static void
 outn(s64 fd, const char *s, u32 n)
 {
 	sys(SYS_write, fd, (s64)s, n, 0, 0, 0);
+}
+
+static void
+out_num(s64 fd, s64 v)
+{
+	char b[24];
+	int i = 0;
+
+	if (v < 0) {
+		out(fd, "-");
+		v = -v;
+	}
+	if (v == 0) {
+		out(fd, "0");
+		return;
+	}
+	while (v > 0) {
+		b[i++] = (char)('0' + (int)(v % 10));
+		v /= 10;
+	}
+	while (i > 0) {
+		outn(fd, &b[--i], 1);
+	}
+}
+
+static void
+do_id(s64 fd)
+{
+	out(fd, "uid=");
+	out_num(fd, sys(SYS_getuid, 0, 0, 0, 0, 0, 0));
+	out(fd, " gid=");
+	out_num(fd, sys(SYS_getgid, 0, 0, 0, 0, 0, 0));
+	out(fd, " euid=");
+	out_num(fd, sys(SYS_geteuid, 0, 0, 0, 0, 0, 0));
+	out(fd, " egid=");
+	out_num(fd, sys(SYS_getegid, 0, 0, 0, 0, 0, 0));
+	out(fd, "\n");
 }
 
 static s64 logfd = -1;
@@ -353,7 +394,9 @@ do_exec(s64 fd, char *line)
 		sys(SYS_dup2, fd, 1, 0, 0, 0, 0);
 		sys(SYS_dup2, fd, 2, 0, 0, 0, 0);
 		rc = sys(SYS_execve, (s64)argv[0], (s64)argv, (s64)env, 0, 0, 0);
-		out(fd, "exec: execve failed\n");
+		out(fd, "exec: execve failed errno ");
+		out_num(fd, rc);
+		out(fd, "\n");
 		sys(SYS_exit, (s64)rc, 0, 0, 0, 0, 0);
 	}
 	{
@@ -389,6 +432,8 @@ serve(s64 fd)
 			do_ls(fd, line[2] == ' ' ? line + 3 : "/");
 		} else if (line[0] == 'p' && line[1] == 'w' && line[2] == 'd') {
 			out(fd, "/\n");
+		} else if (line[0] == 'i' && line[1] == 'd') {
+			do_id(fd);
 		} else if (line[0] == 'q' && line[1] == 'u' && line[2] == 'i' &&
 		    line[3] == 't') {
 			return;
