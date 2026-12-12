@@ -395,9 +395,23 @@ main(void)
 }
 
 #ifdef __aarch64__
+/* -Wl,-e,___start makes ld64 emit LC_UNIXTHREAD with sp=0; nothing in the
+ * kernel then sets a stack, so main's prologue faults on the first store.
+ * Point sp at a real buffer here before jumping to main. */
+#define SHELL_STACK_BYTES 0x20000u
+u64 shell_stack[SHELL_STACK_BYTES / sizeof(u64)] __attribute__((aligned(16)));
+
 __attribute__((naked)) void
 __start(void)
 {
-	__asm__ volatile("b _main");
+	__asm__ volatile(
+	    "adrp x9, _shell_stack@PAGE\n"
+	    "add  x9, x9, _shell_stack@PAGEOFF\n"
+	    "add  x9, x9, #0x20000\n"
+	    "mov  sp, x9\n"
+	    "b    _main\n"
+	    :
+	    :
+	    : "x9", "memory");
 }
 #endif
