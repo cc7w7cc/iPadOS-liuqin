@@ -37,8 +37,8 @@ typedef unsigned char u8;
 #define SYS_socket        97
 #define SYS_connect       98
 #define SYS_getdirentries 196
-#define SYS_getuid        197
-#define SYS_getgid        207
+#define SYS_getuid        24
+#define SYS_getgid        47
 #define SYS_geteuid       25
 #define SYS_getegid       43
 #define SYS___semwait_signal 334
