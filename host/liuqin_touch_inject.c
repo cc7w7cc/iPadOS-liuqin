@@ -701,13 +701,14 @@ static void
 spawn_shell(void)
 {
 	extern char **environ;
+	extern int posix_spawnattr_set_uid_np(const posix_spawnattr_t *, uid_t);
+	extern int posix_spawnattr_set_gid_np(const posix_spawnattr_t *, gid_t);
 	pid_t pid = -1;
 	char *argv[] = { "/liuqin-shell", NULL };
 	posix_spawnattr_t attr;
 	int rc;
 
 	posix_spawnattr_init(&attr);
-	posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETUID | POSIX_SPAWN_SETGID);
 	posix_spawnattr_set_uid_np(&attr, 0);
 	posix_spawnattr_set_gid_np(&attr, 0);
 	rc = posix_spawn(&pid, "/liuqin-shell", NULL, &attr, argv, environ);
