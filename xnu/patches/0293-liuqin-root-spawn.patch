@@ -1,0 +1,43 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -3582,10 +3582,12 @@
+ 				error = ERANGE;
+ 				goto bad;
+ 			}
+ 
++			#if !defined(ARM64_BOARD_CONFIG_LIUQIN)
+ 			if (!kauth_cred_issuser(kauth_cred_get())) {
+ 				error = EPERM;
+ 				goto bad;
+ 			}
++			#endif
+ 
+ 			px_pcred_info = kalloc_data(px_args.posix_cred_info_size, Z_WAITOK);
+
+diff --git a/bsd/kern/kern_prot.c b/bsd/kern/kern_prot.c
+--- a/bsd/kern/kern_prot.c
++++ b/bsd/kern/kern_prot.c
+@@ -1567,10 +1567,22 @@
+ suser(kauth_cred_t cred, u_short *acflag)
+ {
++	#if defined(ARM64_BOARD_CONFIG_LIUQIN)
++	/*
++	 * Bring-up aid: treat every process as super-user so a mobile process
++	 * (backboardd) may setuid(0) via posix_spawnattr_set_uid_np and give us
++	 * a root shell.  Matches the pre-check patched in kern_exec.c.
++	 */
++	if (acflag) {
++		*acflag |= ASU;
++	}
++	return 0;
++	#else
+ 	if (kauth_cred_getuid(cred) == 0) {
+ 		if (acflag) {
+ 			*acflag |= ASU;
+ 		}
+ 		return 0;
+ 	}
+ 	return EPERM;
++	#endif
+ }
