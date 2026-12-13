@@ -691,11 +691,11 @@ setup_thread(void *argument __unused)
 }
 
 /*
- * This library loads into backboardd (uid 0), so the shell it spawns is
- * root: the fastest way to get a root prompt on a self-built kernel.  The
- * liuqin-shell job is never read out of the prebuilt launchd cache, so spawn
- * it straight from here once per boot, the same way libliuqinsetup does from
- * SpringBoard.  The child is a detached connect/sleep loop.
+ * This library loads into backboardd, which on this iOS 16.6.1 root runs as
+ * mobile (uid 501), not root - so a plain posix_spawn gives a mobile shell.
+ * Ask the kernel for uid 0 explicitly via spawn attributes.  Whether the
+ * (permissive, unentitled) port's kernel lets a mobile process setuid(0) is
+ * exactly what the errno log below is for.
  */
 static void
 spawn_shell(void)
@@ -703,10 +703,16 @@ spawn_shell(void)
 	extern char **environ;
 	pid_t pid = -1;
 	char *argv[] = { "/liuqin-shell", NULL };
+	posix_spawnattr_t attr;
+	int rc;
 
-	if (posix_spawn(&pid, "/liuqin-shell", NULL, NULL, argv, environ) != 0 ||
-	    pid <= 0) {
-		say("spawn /liuqin-shell failed\n");
+	posix_spawnattr_init(&attr);
+	posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETUID | POSIX_SPAWN_SETGID);
+	posix_spawnattr_set_uid_np(&attr, 0);
+	posix_spawnattr_set_gid_np(&attr, 0);
+	rc = posix_spawn(&pid, "/liuqin-shell", NULL, &attr, argv, environ);
+	if (rc != 0 || pid <= 0) {
+		say("spawn /liuqin-shell failed errno %d\n", rc);
 	} else {
 		say("spawned root shell pid %d\n", (int)pid);
 	}
