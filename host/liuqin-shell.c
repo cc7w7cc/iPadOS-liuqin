@@ -41,6 +41,7 @@ typedef unsigned char u8;
 #define SYS_getgid        47
 #define SYS_geteuid       25
 #define SYS_getegid       43
+#define SYS_posix_spawn   244
 #define SYS___semwait_signal 334
 
 #define AF_INET     2
@@ -362,6 +363,7 @@ do_exec(s64 fd, char *line)
 	int argc = 0;
 	char *p = line;
 	s64 pid;
+	s64 rc;
 
 	/* Split on spaces into argv. */
 	while (*p != '\0' && argc < 31) {
@@ -381,28 +383,33 @@ do_exec(s64 fd, char *line)
 	}
 	argv[argc] = (char *)0;
 
-	pid = sys(SYS_fork, 0, 0, 0, 0, 0, 0);
-	if (pid < 0) {
-		out(fd, "exec: fork failed\n");
+	/* raw SYS_fork leaves the child with a half-initialised mach/task state,
+	 * so dyld aborts a dynamic child before it prints anything.  Spawn through
+	 * the kernel's posix_spawn instead, which builds the child correctly.
+	 * With no file-actions it inherits our 0/1/2, so point 1/2 at the socket
+	 * first (the shell never writes its own fd 1/2 - it uses `fd`/`logfd` - so
+	 * this does not disturb the command loop). */
+	sys(SYS_dup2, fd, 1, 0, 0, 0, 0);
+	sys(SYS_dup2, fd, 2, 0, 0, 0, 0);
+
+	pid = 0;
+	rc = sys(SYS_posix_spawn, (s64)&pid, (s64)argv[0], 0, 0,
+	    (s64)argv, (s64)liuqin_exec_env);
+	if (rc != 0) {
+		out(fd, "exec: posix_spawn failed errno ");
+		out_num(fd, -rc);
+		out(fd, "\n");
 		return;
 	}
-	if (pid == 0) {
-		char **env = liuqin_exec_env;
-		s64 rc;
-
-		sys(SYS_dup2, fd, 0, 0, 0, 0, 0);
-		sys(SYS_dup2, fd, 1, 0, 0, 0, 0);
-		sys(SYS_dup2, fd, 2, 0, 0, 0, 0);
-		rc = sys(SYS_execve, (s64)argv[0], (s64)argv, (s64)env, 0, 0, 0);
-		out(fd, "exec: execve failed errno ");
-		out_num(fd, rc);
-		out(fd, "\n");
-		sys(SYS_exit, (s64)rc, 0, 0, 0, 0, 0);
-	}
 	{
-		int status = 0;
+		s64 status = 0;
 
 		sys(SYS_wait4, pid, (s64)&status, 0, 0, 0, 0);
+		out(fd, "exec: exit ");
+		out_num(fd, (status >> 8) & 0xff);
+		out(fd, " signal ");
+		out_num(fd, status & 0x7f);
+		out(fd, "\n");
 	}
 }
 
