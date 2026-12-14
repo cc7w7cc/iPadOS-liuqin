@@ -1,7 +1,7 @@
 --- a/bsd/dev/liuqin_usb.c
 +++ b/bsd/dev/liuqin_usb.c
-@@ -1008,14 +1008,33 @@
- 	ud.dma_pa = ptoa_64(pn);
+@@ -1237,14 +1237,33 @@
+ 	ud_if_create();
  
 -	/* Device controller soft reset (PHY and global setup stay as ABL left them). */
 -	dwc_wr(DCTL, DCTL_CSFTRST);
