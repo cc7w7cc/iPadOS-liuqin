@@ -1,0 +1,12 @@
+--- a/bsd/dev/liuqin_usb.c
++++ b/bsd/dev/liuqin_usb.c
+@@ -127,2 +127,9 @@
+ 	}
++	/* dwc3-qcom asserts then deasserts GCC_USB30_PRIM_BCR (0x49000) before
++	 * enabling clocks.  GDSC collapse leaves the DWC3 in an unknown reset
++	 * state, and without a clean assert/deassert the soft reset sticks. */
++	usb_wr(gcc, 0x49000, 1u);
++	delay(1000);
++	usb_wr(gcc, 0x49000, 0u);
++	delay(1000);
+ 	for (unsigned i = 0; i < cbcr_count; i++) {
