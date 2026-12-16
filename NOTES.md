@@ -1,6 +1,6 @@
 # iPadOS-liuqin 工程记录
 
-最后更新：2026-10-28（触摸打通）。本文只写**观察到的事实**和**明确的推断**，两者分开标注。
+最后更新：2026-12-16（root shell + USB 概率性失败排查）。本文只写**观察到的事实**和**明确的推断**，两者分开标注。
 每次里程碑后更新“交接”一节。GPU 部分的最新事实在 `docs/GPU_MILESTONE.md`。
 
 ## 1. 目标与当前状态
@@ -8,6 +8,11 @@
 目标：在 Xiaomi Pad 6 Pro（`liuqin`，SM8475）上启动 XNU（xnu-8796，iOS 16 世代），
 运行未修改的 iPadOS 16 用户态。派生自 ios-sweet（SM7150），参考
 xiaomipad-6pro-mainline（liuqin 设备树）与 iPadOS-nabu（iPad 身份/触摸）。
+
+状态一句话（2026-12-16）：**已上真机，启动到 iPadOS 锁屏，且拿到了 uid=0 的 root 反向 shell**
+（`/liuqin-shell` 反连 `192.168.7.1:9999`，`id` = `uid=0 gid=0 euid=0 egid=0`）。桌面可滑动但仍是
+CPU 软件渲染（缺 Metal 客户端驱动）。USB 网络**概率性失败**（枚举成功过 2 次，其余 boot
+`soft reset STUCK`），根因和 BCR reset 修复见本文件文末“USB 网络概率性失败”节。
 
 状态一句话（2026-10-24）：**已上真机，启动到 iPadOS 锁屏界面**。内核 ~50 秒
 `exec SpringBoard`；首启时 LaunchServices 需要建库（几十分钟），建好后 SpringBoard 起
@@ -301,6 +306,43 @@ backtrace 和 stackshot —— 身份、boot_args、符号化都对了。
    NT36532 已于 2026-10-28 打通（第 220 步）；剩下 PM8350 按键与 HID 派发收尾。
 4. 稳定后再试 `cpus=8`，确认三簇 MPIDR 与 PSCI。
 5. 内核进真机后，再补 CTF/dSYM（本机脚本目前 `DO_CTFMERGE=0 BUILD_DSYM=0`）。
+
+## 7.5 USB 网络概率性失败排查（2026-12-12 ~ 16）
+
+**事实**
+
+- 12-13 拿到 root 反向 shell（`/liuqin-shell` 反连 `192.168.7.1:9999`，`id` = uid0）。
+  内置命令只有 `id/ls/cat/pwd`；`exec /bin/ps` 无输出。
+- `exec` 无输出根因：shell 用 raw `SYS_fork`+`SYS_execve`，fork 子进程 mach/task 状态不完整，
+  dyld 启动即 abort。已改 `SYS_posix_spawn`（`host/liuqin-shell.c`，重新嵌入 0287 的 shell blob），
+  **未上机验证**（USB 一直没通）。
+- USB 枚举成功仅 2 次（host 侧 `journalctl` 见 1209:0001 CDC-NCM、MAC `02:00:5e:77:ee:01`）：
+  12-13 18:01（ncmrx19）、12-14 07:43。其余 boot 全部失败。
+- 失败日志：`LIUQIN USB: soft reset STUCK after attempt 3, GCTL 0x00102001`——连
+  `GCTL.CORESOFTRESET` bit0 都清不掉（DWC3 核心复位卡死）。
+- 回滚 0295（soft-reset retry）/0296（PLL settle）后仍失败 → **不是这两个补丁改坏的，是概率性
+  时序竞态**（同一 USB 代码，2 成 N 败）。
+
+**推断**
+
+- `soft reset STUCK` = DWC3 核心无运行时钟：CBCR 读 “on” 只是 gcc 接受了 enable，源 PLL/复位尚未就绪。
+- liuqin 少了 `dwc3-qcom` 的复位序列。`linux-sm8450-mainline-6.17` 权威参考：
+  `gcc-sm8450.c` 的 `GCC_USB30_PRIM_BCR = { 0x49000 }`；`dwc3-qcom.c` probe 顺序 =
+  `assert reset → usleep → deassert reset → clk_bulk_prepare_enable`。
+- 补丁 `0295-liuqin-usb-bcr-reset.patch`（commit `2c494ab4`）已按上述补上 reset，**待上机验证**。
+
+**环境恢复（2026-12-16 服务器重启，/tmp 清空）**
+
+- 真实仓库是 `/home/qwq/iPadOS-liuqin`（origin=tigerorc；推送到 fork 的 cc7w7cc/iPadOS-liuqin，
+  用 `gh` 登录 cc7w7cc）。
+- 打包材料已重建：`fwarea.bin`（8 MiB，3 个 firmware：`gmu_gen70000.bin` + `a730_sqe.fw` +
+  `a730_zap.mbn`，源 `/home/qwq/liuqin-fw/lib/firmware/qcom/`）、`adt.bin`（11128 B，`mkadt.py`
+  硬编码 dram=12GB）、`cmdline.txt`。已存 `/home/qwq/work/`。
+- BCR reset 的 xnu build 已成功（run `49709709221`），artifact `xnu-kernel` 63 MiB。
+
+**下一步**：下 kernel → `mkpayload.py` 打包成 payload-ncmrx27 → 部署 `/boot/payload.bin` → 重启
+看 soft reset 是否 `done`、gadget 是否枚举 1209。若仍 STUCK，往 PHY（eUSB2 repeater，见 §5）
+这条线查。
 
 ## 8. 交接
 
