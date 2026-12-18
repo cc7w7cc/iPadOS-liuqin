@@ -1,0 +1,81 @@
+--- a/bsd/dev/liuqin_usb.c
++++ b/bsd/dev/liuqin_usb.c
+@@ -57,6 +57,7 @@ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+  * in the same 0x49xxx block.
+  */
+ #define GCC_USB30_PRIM_GDSCR    0x49004         /* bit 31: power on */
++#define GCC_QUSB2PHY_PRIM_BCR   0x22000
+ #define CBCR_CLK_OFF            (1u << 31)
+ 
+ enum {
+@@ -83,7 +84,7 @@ static const struct {
+ 
+ #define DWC3_PA                 0x0a600000
+ #define DWC3_SIZE               0x0000d000
+-#define QUSB2_PA                0x088e2000
++#define QUSB2_PA                0x088e3000
+ #define QUSB2_SIZE              0x00000400
+ 
+ static uint32_t
+@@ -101,6 +102,53 @@ usb_wr(vm_offset_t base, uint32_t off, uint32_t v)
+ 	__asm__ volatile ("dmb oshst" ::: "memory");
+ }
+ 
++/*
++ * SM8450 QUSB2 HS PHY (0x088e3000), not sweet's 0x088e2000.  dwc3's
++ * DCTL.CSFTRST only clears once the core's clocks are synchronized, and that
++ * needs the PHY PLL running.  ABL leaves the PHY collapsed with the
++ * USB30_PRIM GDSC, so bring it up like Linux phy-qcom-qusb2.c does: reset,
++ * power down, write the v2 init table, power up, wait for
++ * PLL_COMMON_STATUS_ONE CORE_READY (bit 0 of 0x1a0).
++ */
++static void
++qusb2_phy_init(vm_offset_t gcc)
++{
++	/* GCC_QUSB2PHY_PRIM_BCR: assert -> deassert (Linux resets ~100 us). */
++	usb_wr(gcc, GCC_QUSB2PHY_PRIM_BCR, 1u);
++	delay(150);
++	usb_wr(gcc, GCC_QUSB2PHY_PRIM_BCR, 0u);
++	delay(150);
++
++	vm_offset_t phy = ml_io_map(QUSB2_PA, QUSB2_SIZE);
++	if (phy == 0) {
++		printf("LIUQIN USB: QUSB2 PHY map failed\n");
++		return;
++	}
++
++	/* Power the PHY down before programming (qusb2_v2 disable_ctrl). */
++	usb_wr(phy, 0x210, usb_rd(phy, 0x210) | 0x23);
++
++	/* phy-qcom-qusb2.c qusb2_v2_init_tbl (SM8450). */
++	static const struct { uint32_t off, val; } qusb2_tbl[] = {
++		{ 0x004, 0x03 }, { 0x18c, 0x7c }, { 0x02c, 0x80 },
++		{ 0x184, 0x0a }, { 0x0b4, 0x19 }, { 0x194, 0x40 },
++		{ 0x198, 0x20 }, { 0x214, 0x21 }, { 0x220, 0x00 },
++		{ 0x224, 0x58 }, { 0x240, 0x30 }, { 0x244, 0x29 },
++		{ 0x248, 0xca }, { 0x24c, 0x04 }, { 0x250, 0x03 },
++		{ 0x23c, 0x00 },
++	};
++	for (unsigned i = 0; i < sizeof(qusb2_tbl) / sizeof(qusb2_tbl[0]); i++)
++		usb_wr(phy, qusb2_tbl[i].off, qusb2_tbl[i].val);
++
++	/* Power up (clear POWER_DOWN) and wait for the PLL to lock. */
++	usb_wr(phy, 0x210, usb_rd(phy, 0x210) & ~1u);
++	delay(250);
++
++	uint32_t st = usb_rd(phy, 0x1a0);
++	printf("LIUQIN USB: QUSB2 PHY init, PLL_STATUS 0x%08x (%s)\n", st,
++	    (st & 1u) ? "core ready" : "core NOT ready");
++}
++
+ /*
+  * Bring the controller's power domain and clocks up ourselves.  ABL hands the
+  * machine over with USB30_PRIM collapsed and the branches gated (it used the
+@@ -153,6 +201,7 @@ usb_power_up(vm_offset_t gcc, uint32_t gdscr, const uint32_t *cbcr, unsigned cbc
+ 			ok = false;
+ 		}
+ 	}
++	qusb2_phy_init(gcc);
+ 	return ok;
+ }
+ 
