@@ -340,9 +340,25 @@ backtrace 和 stackshot —— 身份、boot_args、符号化都对了。
   硬编码 dram=12GB）、`cmdline.txt`。已存 `/home/qwq/work/`。
 - BCR reset 的 xnu build 已成功（run `49709709221`），artifact `xnu-kernel` 63 MiB。
 
-**下一步**：下 kernel → `mkpayload.py` 打包成 payload-ncmrx27 → 部署 `/boot/payload.bin` → 重启
-看 soft reset 是否 `done`、gadget 是否枚举 1209。若仍 STUCK，往 PHY（eUSB2 repeater，见 §5）
-这条线查。
+**2026-12-18 上机 + 日志环（读到真机日志，根因定位到 PHY）**
+
+- 上 `payload-ncmrx28`（内存修正 `dram 0x840000000` + BCR reset）后，平板**进 iPadOS 锁屏**，
+  息屏/电源唤醒都正常（SpringBoard 稳定）。但 USB 仍是 `18d1:4ee7`（host 侧 Hacker dmesg 所见，
+  反复 disconnect/reconnect），**没有 1209 CDC NCM**。
+- 日志环在 **`sda37`（iPadOS 分区），不是 sda36**（笔记旧值）。读到的 USB 段：
+  `ue0 192.168.7.2/24 up (err 0)` 之后紧跟 `soft reset STUCK after 500 ms, GCTL 0x00102000`，
+  然后 `QUSB2 PHY probe skipped`。
+- **推断**：`DCTL.CSFTRST` 只等 DWC3 时钟同步后才清 0，而时钟同步要 QUSB2 PHY 的 PLL 在跑。
+  liuqin 用 sweet 的错误地址 `0x088e2000`（SM8475 实际是 `0x088e3000`，Linux `sm8450.dtsi` 的
+  `usb_1_hsphy: phy@88e3000`），且从没编程 PHY，所以 GDSC collapse 后 soft reset ~4/5 概率卡死。
+- **0296-liuqin-usb-qusb2-phy-init.patch**（commit `f418e31`）：`qusb2_phy_init()`——`GCC_QUSB2PHY_PRIM_BCR`
+  (0x22000) reset → qusb2_v2 init 表（16 寄存器，抄 `phy-qcom-qusb2.c` 的 `qusb2_v2_init_tbl`）→ 上电 →
+  等 `PLL_COMMON_STATUS_ONE`(0x1a0) bit0 CORE_READY。在 `usb_power_up` 末尾调用。`verify-patches.sh` 全链
+  干净（0 失败）。
+
+**下一步**：CI（run `50238800488`，push `f418e31`）出 kernel → 打包 payload-ncmrx29 → 部署 →
+看 `soft reset` 是否 `done`、gadget 是否枚举 1209。若 STUCK，读日志环里的
+`QUSB2 PHY init, PLL_STATUS`（新补丁会打这行）判断 PLL 是否 lock。
 
 ## 8. 交接
 
