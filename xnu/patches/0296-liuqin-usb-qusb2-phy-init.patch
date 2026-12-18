@@ -1,6 +1,6 @@
 --- a/bsd/dev/liuqin_usb.c
 +++ b/bsd/dev/liuqin_usb.c
-@@ -57,6 +57,7 @@ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+@@ -57,6 +57,7 @@
   * in the same 0x49xxx block.
   */
  #define GCC_USB30_PRIM_GDSCR    0x49004         /* bit 31: power on */
@@ -8,74 +8,98 @@
  #define CBCR_CLK_OFF            (1u << 31)
  
  enum {
-@@ -83,7 +84,7 @@ static const struct {
+@@ -83,8 +84,8 @@
  
  #define DWC3_PA                 0x0a600000
  #define DWC3_SIZE               0x0000d000
 -#define QUSB2_PA                0x088e2000
+-#define QUSB2_SIZE              0x00000400
 +#define QUSB2_PA                0x088e3000
- #define QUSB2_SIZE              0x00000400
++#define QUSB2_SIZE              0x00000154
  
  static uint32_t
-@@ -101,6 +102,53 @@ usb_wr(vm_offset_t base, uint32_t off, uint32_t v)
- 	__asm__ volatile ("dmb oshst" ::: "memory");
+ usb_rd(vm_offset_t base, uint32_t off)
+@@ -102,6 +103,75 @@
  }
  
-+/*
-+ * SM8450 QUSB2 HS PHY (0x088e3000), not sweet's 0x088e2000.  dwc3's
-+ * DCTL.CSFTRST only clears once the core's clocks are synchronized, and that
-+ * needs the PHY PLL running.  ABL leaves the PHY collapsed with the
-+ * USB30_PRIM GDSC, so bring it up like Linux phy-qcom-qusb2.c does: reset,
-+ * power down, write the v2 init table, power up, wait for
-+ * PLL_COMMON_STATUS_ONE CORE_READY (bit 0 of 0x1a0).
+ /*
++ * SM8475's USB2 PHY (0x088e3000) is a Synopsys eUSB2 PHY
++ * ("qcom,usb-snps-eusb2-phy" in the stock DTB), not the QUSB2 phy mainline's
++ * sm8450.dtsi declares.  dwc3's DCTL.CSFTRST only clears once the core's
++ * clocks are synchronized, which needs this PHY's PLL running.  ABL leaves
++ * the PHY collapsed with the USB30_PRIM GDSC, so bring it up like Linux
++ * phy-snps-eusb2.c qcom_snps_eusb2_hsphy_init does (19.2 MHz ref).
 + */
 +static void
-+qusb2_phy_init(vm_offset_t gcc)
++eusb2_phy_write_mask(vm_offset_t phy, uint32_t off, uint32_t mask, uint32_t val)
 +{
-+	/* GCC_QUSB2PHY_PRIM_BCR: assert -> deassert (Linux resets ~100 us). */
++	uint32_t reg = usb_rd(phy, off);
++	reg &= ~mask;
++	reg |= val & mask;
++	usb_wr(phy, off, reg);
++	usb_rd(phy, off);   /* ensure the write is through */
++}
++
++static void
++eusb2_phy_init(vm_offset_t gcc)
++{
++	/* GCC_QUSB2PHY_PRIM_BCR (phy_reset): assert -> deassert. */
 +	usb_wr(gcc, GCC_QUSB2PHY_PRIM_BCR, 1u);
 +	delay(150);
 +	usb_wr(gcc, GCC_QUSB2PHY_PRIM_BCR, 0u);
-+	delay(150);
 +
 +	vm_offset_t phy = ml_io_map(QUSB2_PA, QUSB2_SIZE);
 +	if (phy == 0) {
-+		printf("LIUQIN USB: QUSB2 PHY map failed\n");
++		printf("LIUQIN USB: eUSB2 PHY map failed\n");
 +		return;
 +	}
 +
-+	/* Power the PHY down before programming (qusb2_v2 disable_ctrl). */
-+	usb_wr(phy, 0x210, usb_rd(phy, 0x210) | 0x23);
++	/* qcom_snps_eusb2_hsphy_init: enable override, hold POR, then program PLL. */
++	eusb2_phy_write_mask(phy, 0x94, 1u << 1, 1u << 1);   /* CFG0 CMN_CTRL_OVERRIDE_EN */
++	eusb2_phy_write_mask(phy, 0x50, 1u << 1, 1u << 1);   /* UTMI_CTRL5 POR */
++	eusb2_phy_write_mask(phy, 0x54, 0x9, 0x9);           /* COMMON0 PHY_ENABLE|RETENABLEN */
++	eusb2_phy_write_mask(phy, 0x130, 1u << 2, 1u << 2);  /* APB_ACCESS_CMD APB_LOGIC_RESET */
++	eusb2_phy_write_mask(phy, 0x98, 1u << 6, 0);         /* CMN_CTRL0 TESTBURNIN=0 */
++	eusb2_phy_write_mask(phy, 0xb8, 1u << 0, 1u << 0);   /* FSEL_SEL */
++	eusb2_phy_write_mask(phy, 0x54, 0x70, 0x0);          /* FSEL = 0 (19.2 MHz) */
++	eusb2_phy_write_mask(phy, 0x5c, 0xff, 0x90);         /* CFG_CTRL2 PLL div 7-0 */
++	eusb2_phy_write_mask(phy, 0x60, 0x0f, 0x1);          /* CFG_CTRL3 PLL div 11-8 */
++	eusb2_phy_write_mask(phy, 0x60, 0xf0, 0x0);          /* CFG_CTRL3 PLL ref div */
++	eusb2_phy_write_mask(phy, 0x58, 0xfe, 0x0);          /* CFG_CTRL1 CPBIAS=0 */
++	eusb2_phy_write_mask(phy, 0x68, 0xfc, 0x8 << 2);     /* CFG_CTRL4 INT=0x8 */
++	eusb2_phy_write_mask(phy, 0x68, 0x03, 0x1);          /* CFG_CTRL4 GMP=0x1 */
++	eusb2_phy_write_mask(phy, 0x6c, 0x1f, 0x10);         /* CFG_CTRL5 PROP=0x10 */
++	eusb2_phy_write_mask(phy, 0x70, 0x07, 0x0);          /* CFG_CTRL6 VCO=0 */
++	eusb2_phy_write_mask(phy, 0x6c, 0xc0, 0x1 << 6);     /* CFG_CTRL5 VREF=0x1 */
++	eusb2_phy_write_mask(phy, 0x64, 1u << 4, 1u << 4);   /* HS_PHY_CTRL2 VBUS_DET_EXT_SEL */
++	/* default TX params (qcom_eusb2_default_parameters) */
++	eusb2_phy_write_mask(phy, 0x7c, 0x07, 0x0);          /* CFG_CTRL9 PREEMP=0 */
++	eusb2_phy_write_mask(phy, 0x7c, 0x60, 0x2 << 5);     /* CFG_CTRL9 RISE=0x2 */
++	eusb2_phy_write_mask(phy, 0x7c, 0x18, 0x1 << 3);     /* CFG_CTRL9 RES=0x1 */
++	eusb2_phy_write_mask(phy, 0x78, 0x38, 0x3 << 3);     /* CFG_CTRL8 HS_VREF=0x3 */
++	eusb2_phy_write_mask(phy, 0x78, 0xc0, 0x0);          /* CFG_CTRL8 HS_XV=0 */
++	/* bring out of reset and power the PHY up */
++	eusb2_phy_write_mask(phy, 0x64, 0x0c, 0x0c);         /* USB2_SUSPEND_N_SEL|N */
++	eusb2_phy_write_mask(phy, 0x3c, 1u << 0, 1u << 0);   /* UTMI_CTRL0 SLEEPM */
++	eusb2_phy_write_mask(phy, 0x54, 1u << 1, 1u << 1);   /* SIDDQ_SEL */
++	eusb2_phy_write_mask(phy, 0x54, 1u << 2, 0);         /* SIDDQ=0 */
++	eusb2_phy_write_mask(phy, 0x50, 1u << 1, 0);         /* POR=0 */
++	eusb2_phy_write_mask(phy, 0x64, 1u << 3, 0);         /* USB2_SUSPEND_N_SEL=0 */
++	eusb2_phy_write_mask(phy, 0x94, 1u << 1, 0);         /* CFG0 CMN_CTRL_OVERRIDE_EN=0 */
 +
-+	/* phy-qcom-qusb2.c qusb2_v2_init_tbl (SM8450). */
-+	static const struct { uint32_t off, val; } qusb2_tbl[] = {
-+		{ 0x004, 0x03 }, { 0x18c, 0x7c }, { 0x02c, 0x80 },
-+		{ 0x184, 0x0a }, { 0x0b4, 0x19 }, { 0x194, 0x40 },
-+		{ 0x198, 0x20 }, { 0x214, 0x21 }, { 0x220, 0x00 },
-+		{ 0x224, 0x58 }, { 0x240, 0x30 }, { 0x244, 0x29 },
-+		{ 0x248, 0xca }, { 0x24c, 0x04 }, { 0x250, 0x03 },
-+		{ 0x23c, 0x00 },
-+	};
-+	for (unsigned i = 0; i < sizeof(qusb2_tbl) / sizeof(qusb2_tbl[0]); i++)
-+		usb_wr(phy, qusb2_tbl[i].off, qusb2_tbl[i].val);
-+
-+	/* Power up (clear POWER_DOWN) and wait for the PLL to lock. */
-+	usb_wr(phy, 0x210, usb_rd(phy, 0x210) & ~1u);
-+	delay(250);
-+
-+	uint32_t st = usb_rd(phy, 0x1a0);
-+	printf("LIUQIN USB: QUSB2 PHY init, PLL_STATUS 0x%08x (%s)\n", st,
-+	    (st & 1u) ? "core ready" : "core NOT ready");
++	printf("LIUQIN USB: eUSB2 PHY init, COMMON0 0x%08x UTMI_CTRL5 0x%08x\n",
++	    usb_rd(phy, 0x54), usb_rd(phy, 0x50));
 +}
 +
- /*
++/*
   * Bring the controller's power domain and clocks up ourselves.  ABL hands the
   * machine over with USB30_PRIM collapsed and the branches gated (it used the
-@@ -153,6 +201,7 @@ usb_power_up(vm_offset_t gcc, uint32_t gdscr, const uint32_t *cbcr, unsigned cbc
+  * controller for fastboot and then tore its driver down), so reading the DWC3
+@@ -156,6 +226,7 @@
  			ok = false;
  		}
  	}
-+	qusb2_phy_init(gcc);
++	eusb2_phy_init(gcc);
  	return ok;
  }
  
