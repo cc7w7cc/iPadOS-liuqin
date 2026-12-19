@@ -1,0 +1,506 @@
+--- a/bsd/dev/liuqin_usb.c
++++ b/bsd/dev/liuqin_usb.c
+@@ -171,6 +171,493 @@ eusb2_phy_init(vm_offset_t gcc)
+ 	    usb_rd(phy, 0x54), usb_rd(phy, 0x50));
+ }
+ 
++/*
++ * eUSB2 PHY / NXP eUSB2 repeater supply chain.
++ *
++ * The PHY's analog PLL and the NXP eUSB2 repeater are powered by RPMh
++ * regulators + a PMIC GPIO reset line that ABL tears down before hand-off
++ * (the same "no PMIC/SPMI/RPMh bring-up" wall that killed the grub direct
++ * boot).  XNU has no SPMI / RPMh / I2C framework, so this drives the
++ * hardware directly the way edk2-loader's UsbFnDwc3Dxe does:
++ *
++ *   - RPMh : APPS RSC drv-2 TCS; regulators are pm8350_l5 (PHY vdd),
++ *            pm8350c_l10 (PHY vdda12), pm8350_s10 (repeater vdd18) and
++ *            pm8350_l2 (repeater vdd3), their RPMh addresses from cmd-db.
++ *   - SPMI : pm8350c GPIO7 = the repeater reset line (its APID is EE0-owned,
++ *            so it is writable; the Type-C/charger channels are EE4 = ADSP).
++ *   - I2C  : bit-banged on TLMM 206/207 for fsa4480 (USB mux) and the NXP
++ *            eUSB2 repeater's device-mode parameter override.
++ */
++
++#define APPS_RSC_DRV2_BASE      0x17A20000ULL
++#define APPS_RSC_TCS_OFFSET     0x00000D00ULL
++#define TCS_AMC_MODE_ENABLE     (1u << 16)
++#define TCS_AMC_MODE_TRIGGER    (1u << 24)
++#define RPMH_MSGID_WRITE_RR     0x00010108U
++#define RPMH_REG_VOLTAGE        0x0U
++#define RPMH_REG_ENABLE         0x4U
++#define RPMH_REG_MODE           0x8U
++#define RSC_DRV_IRQ_ENABLE      0x00U
++#define RSC_DRV_IRQ_STATUS      0x04U
++#define RSC_DRV_IRQ_CLEAR       0x08U
++
++#define CMD_DB_BASE             0x80860000ULL
++#define CMD_DB_MAGIC            0x0C0330DBU
++#define CMD_DB_DATA_OFF         0x90U
++
++#define SPMI_ARB_CORE           0x0c400000ULL
++#define SPMI_ARB_CHNLS          0x0c500000ULL
++#define SPMI_ARB_CNFG           0x0c42d000ULL
++
++#define PM8350C_GPIO7_SID       2
++#define PM8350C_GPIO7_BASE      0x8F00U
++#define PMIC_GPIO_REG_MODE      0x40U
++#define PMIC_GPIO_REG_VIN       0x41U
++#define PMIC_GPIO_REG_PULL      0x42U
++#define PMIC_GPIO_REG_IN        0x43U
++#define PMIC_GPIO_REG_OUT       0x45U
++#define PMIC_GPIO_REG_EN        0x46U
++
++#define TLMM_BASE               0x0F100000ULL
++#define TLMM_REG_SIZE           0x1000U
++#define TLMM_CTL_REG            0x00U
++#define TLMM_IO_REG             0x04U
++#define TLMM_INTR_CFG_REG       0x08U
++#define EUSB2_ADDR              0x4FU
++#define FSA4480_ADDR            0x42U
++
++static vm_offset_t usb_rsc_va, usb_db_va, usb_tlmm_va;
++static vm_offset_t usb_spmi_core_va, usb_spmi_cnfg_va, usb_spmi_chnls_va;
++
++static vm_offset_t
++usb_iomap(uint64_t pa, uint64_t size, vm_offset_t *cached)
++{
++	if (*cached != 0) {
++		return *cached;
++	}
++	*cached = ml_io_map(pa, size);
++	return *cached;
++}
++
++/* ----- RPMh (APPS RSC drv-2): power the PHY/repeater regulators. ----- */
++static uint32_t mRscCtl, mRscCmdEn, mRscMsgid, mRscAddr, mRscData, mRscResp;
++
++static void
++rpmh_init(void)
++{
++	vm_offset_t rsc = usb_iomap(APPS_RSC_DRV2_BASE, 0x10000, &usb_rsc_va);
++	uint32_t id;
++	uint32_t major;
++
++	if (rsc == 0) {
++		printf("LIUQIN USB: rpmh rsc map failed\n");
++		return;
++	}
++	id = usb_rd(rsc, 0);
++	major = (id >> 16) & 0xffu;
++	if (major >= 3) {
++		mRscCtl = 0x24u; mRscCmdEn = 0x2cu; mRscMsgid = 0x34u;
++		mRscAddr = 0x38u; mRscData = 0x3cu; mRscResp = 0x44u;
++	} else {
++		mRscCtl = 0x14u; mRscCmdEn = 0x1cu; mRscMsgid = 0x30u;
++		mRscAddr = 0x34u; mRscData = 0x38u; mRscResp = 0x40u;
++	}
++	printf("LIUQIN USB: rpmh rsc id=%#x major=%u\n", id, major);
++}
++
++static bool
++rpmh_write(uint32_t addr, uint32_t data)
++{
++	vm_offset_t rsc = usb_iomap(APPS_RSC_DRV2_BASE, 0x10000, &usb_rsc_va);
++	vm_offset_t tcs;
++	uint32_t ctl, st;
++	unsigned wait;
++
++	if (rsc == 0) {
++		return false;
++	}
++	tcs = rsc + APPS_RSC_TCS_OFFSET;
++
++	usb_wr(tcs, RSC_DRV_IRQ_ENABLE, usb_rd(tcs, RSC_DRV_IRQ_ENABLE) | 1u);
++
++	ctl = usb_rd(tcs, mRscCtl);
++	ctl &= ~TCS_AMC_MODE_TRIGGER;
++	usb_wr(tcs, mRscCtl, ctl);
++	ctl &= ~TCS_AMC_MODE_ENABLE;
++	usb_wr(tcs, mRscCtl, ctl);
++
++	usb_wr(tcs, mRscAddr, addr);
++	usb_wr(tcs, mRscData, data);
++	usb_wr(tcs, mRscMsgid, RPMH_MSGID_WRITE_RR);
++	usb_wr(tcs, mRscCmdEn, 1u);
++
++	usb_wr(tcs, mRscCtl, TCS_AMC_MODE_ENABLE);
++	usb_wr(tcs, mRscCtl, TCS_AMC_MODE_ENABLE | TCS_AMC_MODE_TRIGGER);
++
++	for (wait = 0; wait < 20000; wait++) {
++		st = usb_rd(tcs, RSC_DRV_IRQ_STATUS);
++		if ((st & 1u) != 0) {
++			uint32_t resp = usb_rd(tcs, mRscResp);
++			usb_wr(tcs, RSC_DRV_IRQ_CLEAR, 1u);
++			usb_wr(tcs, mRscCmdEn, 0);
++			printf("LIUQIN USB: rpmh w %#x=%u resp=%#x ok\n", addr, data, resp);
++			return true;
++		}
++		delay(10);
++	}
++	usb_wr(tcs, mRscCmdEn, 0);
++	printf("LIUQIN USB: rpmh w %#x=%u TIMEOUT irq=%#x\n", addr, data,
++	    usb_rd(tcs, RSC_DRV_IRQ_STATUS));
++	return false;
++}
++
++static uint32_t
++cmd_db_lookup(const char *name)
++{
++	vm_offset_t db = usb_iomap(CMD_DB_BASE, 0x10000, &usb_db_va);
++	uint8_t *d;
++	uint8_t query[8];
++	uint32_t slv, i, k;
++
++	if (db == 0) {
++		printf("LIUQIN USB: cmd-db map failed\n");
++		return 0;
++	}
++	d = (uint8_t *)db;
++	if (((uint32_t)d[4] | ((uint32_t)d[5] << 8) | ((uint32_t)d[6] << 16) |
++	    ((uint32_t)d[7] << 24)) != CMD_DB_MAGIC) {
++		printf("LIUQIN USB: cmd-db bad magic\n");
++		return 0;
++	}
++	for (k = 0; k < 8; k++) {
++		query[k] = 0;
++	}
++	for (k = 0; (k < 8) && (name[k] != 0); k++) {
++		query[k] = (uint8_t)name[k];
++	}
++	for (slv = 0; slv < 8; slv++) {
++		uint8_t *rsc = d + 8 + slv * 16;
++		uint32_t hdroff, cnt;
++		uint8_t *ent;
++
++		if (((uint32_t)rsc[0] | ((uint32_t)rsc[1] << 8)) == 0) {
++			break;
++		}
++		hdroff = (uint32_t)rsc[2] | ((uint32_t)rsc[3] << 8);
++		cnt = (uint32_t)rsc[6] | ((uint32_t)rsc[7] << 8);
++		ent = d + CMD_DB_DATA_OFF + hdroff;
++		for (i = 0; i < cnt; i++, ent += 24) {
++			for (k = 0; k < 8; k++) {
++				if (ent[k] != query[k]) {
++					break;
++				}
++			}
++			if (k == 8) {
++				return (uint32_t)ent[16] | ((uint32_t)ent[17] << 8) |
++				    ((uint32_t)ent[18] << 16) | ((uint32_t)ent[19] << 24);
++			}
++		}
++	}
++	return 0;
++}
++
++static void
++usb2_phy_ldo_enable(void)
++{
++	uint32_t l5, l10, s10, b2;
++
++	rpmh_init();
++	l5  = cmd_db_lookup("ldob5");
++	l10 = cmd_db_lookup("ldoc10");
++	s10 = cmd_db_lookup("smpb10");
++	b2  = cmd_db_lookup("ldob2");
++	printf("LIUQIN USB: cmddb l5=%#x l10=%#x s10=%#x b2=%#x\n", l5, l10, s10, b2);
++
++	if (l5 != 0) {
++		rpmh_write(l5 + RPMH_REG_VOLTAGE, 880);
++		rpmh_write(l5 + RPMH_REG_MODE, 7);
++		rpmh_write(l5 + RPMH_REG_ENABLE, 1);
++	}
++	if (l10 != 0) {
++		rpmh_write(l10 + RPMH_REG_VOLTAGE, 1200);
++		rpmh_write(l10 + RPMH_REG_MODE, 7);
++		rpmh_write(l10 + RPMH_REG_ENABLE, 1);
++	}
++	if (s10 != 0) {
++		rpmh_write(s10 + RPMH_REG_VOLTAGE, 1800);
++		rpmh_write(s10 + RPMH_REG_MODE, 7);
++		rpmh_write(s10 + RPMH_REG_ENABLE, 1);
++	}
++	if (b2 != 0) {
++		rpmh_write(b2 + RPMH_REG_VOLTAGE, 3080);
++		rpmh_write(b2 + RPMH_REG_MODE, 7);
++		rpmh_write(b2 + RPMH_REG_ENABLE, 1);
++	}
++}
++
++/* ----- SPMI (pm8350c GPIO7): drive the repeater reset line. ----- */
++static bool
++usb_spmi_write_reg(uint8_t sid, uint16_t addr, uint8_t val)
++{
++	vm_offset_t core = usb_iomap(SPMI_ARB_CORE, 0x3000, &usb_spmi_core_va);
++	vm_offset_t cnfg = usb_iomap(SPMI_ARB_CNFG, 0x4000, &usb_spmi_cnfg_va);
++	vm_offset_t chnls = usb_iomap(SPMI_ARB_CHNLS, 0x400000, &usb_spmi_chnls_va);
++	uint32_t ppid = ((uint32_t)sid << 8) | (uint32_t)(addr >> 8);
++	uint32_t tries;
++
++	if (core == 0 || chnls == 0) {
++		return false;
++	}
++	for (tries = 0; tries < 1024; tries++) {
++		uint32_t map = usb_rd(core, 0x2000 + 4 * tries);
++		uint32_t raw, off, st;
++		unsigned wait;
++
++		if (((map >> 8) & 0xfffu) != ppid) {
++			continue;
++		}
++		raw = usb_rd(cnfg, 4 * tries);
++		if ((raw & 0x7u) != 0) {
++			continue;   /* not EE0-owned: would abort */
++		}
++		off = 0x1000 * tries;
++		usb_wr(chnls, off + 0x10, (uint32_t)val);
++		usb_wr(chnls, off + 0x00, ((uint32_t)(addr & 0xff) << 4));
++		for (wait = 0; wait < 1000; wait++) {
++			st = usb_rd(chnls, off + 0x08);
++			if ((st & 0x1u) != 0) {
++				break;
++			}
++			delay(1);
++		}
++		if (((st & 0x1u) != 0) && ((st & 0xeu) == 0)) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static void
++usb2_repeater_reset(void)
++{
++	bool ok = true;
++	uint16_t base = PM8350C_GPIO7_BASE;
++
++	ok &= usb_spmi_write_reg(PM8350C_GPIO7_SID, base + PMIC_GPIO_REG_VIN, 0);
++	ok &= usb_spmi_write_reg(PM8350C_GPIO7_SID, base + PMIC_GPIO_REG_PULL, 5);
++	ok &= usb_spmi_write_reg(PM8350C_GPIO7_SID, base + PMIC_GPIO_REG_OUT, 0);
++	ok &= usb_spmi_write_reg(PM8350C_GPIO7_SID, base + PMIC_GPIO_REG_IN, 0);
++	ok &= usb_spmi_write_reg(PM8350C_GPIO7_SID, base + PMIC_GPIO_REG_EN, 0x80);
++	ok &= usb_spmi_write_reg(PM8350C_GPIO7_SID, base + PMIC_GPIO_REG_MODE, 0x10);
++	delay(200);
++	ok &= usb_spmi_write_reg(PM8350C_GPIO7_SID, base + PMIC_GPIO_REG_MODE, 0x11);
++	printf("LIUQIN USB: repeater reset gpio7 ok=%u\n", ok ? 1 : 0);
++}
++
++/* ----- TLMM I2C bit-bang (SCL=206, SDA=207) for fsa4480 + repeater. ----- */
++static uint32_t usb_i2c_scl_pin = 206;
++static uint32_t usb_i2c_sda_pin = 207;
++
++static void
++i2c_scl(bool high)
++{
++	vm_offset_t tlmm = usb_iomap(TLMM_BASE, 0x100000, &usb_tlmm_va);
++	uint32_t io = usb_rd(tlmm, usb_i2c_scl_pin * TLMM_REG_SIZE + TLMM_IO_REG);
++
++	if (high) {
++		io |= 1u << 1;
++	} else {
++		io &= ~(1u << 1);
++	}
++	usb_wr(tlmm, usb_i2c_scl_pin * TLMM_REG_SIZE + TLMM_IO_REG, io);
++}
++
++static void
++i2c_sda_drive(bool high)
++{
++	vm_offset_t tlmm = usb_iomap(TLMM_BASE, 0x100000, &usb_tlmm_va);
++	uint32_t ctl = usb_rd(tlmm, usb_i2c_sda_pin * TLMM_REG_SIZE + TLMM_CTL_REG);
++	uint32_t io = usb_rd(tlmm, usb_i2c_sda_pin * TLMM_REG_SIZE + TLMM_IO_REG);
++
++	if (high) {
++		ctl &= ~(1u << 9);
++		usb_wr(tlmm, usb_i2c_sda_pin * TLMM_REG_SIZE + TLMM_CTL_REG, ctl);
++		io |= 1u << 1;
++	} else {
++		ctl |= 1u << 9;
++		usb_wr(tlmm, usb_i2c_sda_pin * TLMM_REG_SIZE + TLMM_CTL_REG, ctl);
++		io &= ~(1u << 1);
++	}
++	usb_wr(tlmm, usb_i2c_sda_pin * TLMM_REG_SIZE + TLMM_IO_REG, io);
++}
++
++static bool
++i2c_sda_read(void)
++{
++	vm_offset_t tlmm = usb_iomap(TLMM_BASE, 0x100000, &usb_tlmm_va);
++
++	return (usb_rd(tlmm, usb_i2c_sda_pin * TLMM_REG_SIZE + TLMM_IO_REG) & 1u) != 0;
++}
++
++static void
++i2c_gpio_config(uint32_t gpio, bool output, uint32_t pull)
++{
++	vm_offset_t tlmm = usb_iomap(TLMM_BASE, 0x100000, &usb_tlmm_va);
++	uint32_t ctl = usb_rd(tlmm, gpio * TLMM_REG_SIZE + TLMM_CTL_REG);
++
++	ctl &= ~(3u << 2);
++	ctl &= ~(3u << 0);
++	ctl |= (pull & 3u) << 0;
++	ctl &= ~(7u << 6);
++	ctl |= (2u << 6);
++	if (output) {
++		ctl |= 1u << 9;
++	} else {
++		ctl &= ~(1u << 9);
++	}
++	usb_wr(tlmm, gpio * TLMM_REG_SIZE + TLMM_CTL_REG, ctl);
++	usb_wr(tlmm, gpio * TLMM_REG_SIZE + TLMM_INTR_CFG_REG, 0);
++	usb_wr(tlmm, gpio * TLMM_REG_SIZE + TLMM_IO_REG, 1u << 1);
++}
++
++static void
++i2c_start(void)
++{
++	i2c_sda_drive(true);
++	i2c_scl(true);
++	delay(5);
++	i2c_sda_drive(false);
++	delay(5);
++	i2c_scl(false);
++	delay(5);
++}
++
++static void
++i2c_stop(void)
++{
++	i2c_sda_drive(false);
++	delay(5);
++	i2c_scl(true);
++	delay(5);
++	i2c_sda_drive(true);
++	delay(5);
++}
++
++static bool
++i2c_write_byte(uint8_t v)
++{
++	unsigned i;
++	bool ack;
++
++	for (i = 0; i < 8; i++) {
++		i2c_sda_drive((v & 0x80u) != 0);
++		v <<= 1;
++		delay(5);
++		i2c_scl(true);
++		delay(5);
++		i2c_scl(false);
++		delay(5);
++	}
++	i2c_sda_drive(true);
++	delay(5);
++	i2c_scl(true);
++	delay(5);
++	ack = i2c_sda_read();
++	i2c_scl(false);
++	delay(5);
++	return !ack;
++}
++
++static bool
++i2c_write_reg(uint8_t addr7, uint8_t reg, uint8_t val)
++{
++	bool ok;
++
++	i2c_start();
++	ok = i2c_write_byte((uint8_t)(addr7 << 1));
++	if (ok) {
++		ok = i2c_write_byte(reg);
++	}
++	if (ok) {
++		ok = i2c_write_byte(val);
++	}
++	i2c_stop();
++	return ok;
++}
++
++static bool
++eusb2_repeater_write(uint8_t reg, uint8_t val)
++{
++	bool ok;
++
++	i2c_start();
++	ok = i2c_write_byte((uint8_t)(EUSB2_ADDR << 1));
++	if (ok) {
++		ok = i2c_write_byte(reg);
++	}
++	if (ok) {
++		ok = i2c_write_byte(val);
++	}
++	i2c_stop();
++	return ok;
++}
++
++static void
++fsa4480_usb_mode(void)
++{
++	bool ok;
++
++	ok  = i2c_write_reg(FSA4480_ADDR, 0x05, 0x18);
++	ok &= i2c_write_reg(FSA4480_ADDR, 0x04, 0x98);
++	printf("LIUQIN USB: fsa4480 usb-mode ok=%u\n", ok ? 1 : 0);
++}
++
++static void
++i2c_bus_recover(void)
++{
++	unsigned i;
++
++	i2c_sda_drive(true);
++	for (i = 0; i < 9; i++) {
++		i2c_scl(false);
++		delay(5);
++		i2c_scl(true);
++		delay(5);
++	}
++	i2c_stop();
++}
++
++static void
++usb2_repeater_init(void)
++{
++	bool ok;
++
++	i2c_gpio_config(usb_i2c_scl_pin, true, 3);
++	i2c_gpio_config(usb_i2c_sda_pin, false, 3);
++	i2c_scl(true);
++	i2c_sda_drive(true);
++	delay(100);
++	i2c_bus_recover();
++	fsa4480_usb_mode();
++
++	/* NXP eUSB2 repeater @0x4F: DEVICE-mode param override (liuqin.dts). */
++	ok  = eusb2_repeater_write(0x06, 0x40);
++	ok &= eusb2_repeater_write(0x07, 0x00);
++	ok &= eusb2_repeater_write(0x08, 0x63);
++	ok &= eusb2_repeater_write(0x0a, 0x03);
++	printf("LIUQIN USB: eUSB2 repeater ack=%u\n", ok ? 1 : 0);
++}
++
++static void
++eusb2_phy_supplies(void)
++{
++	printf("LIUQIN USB: ldo begin\n");
++	usb2_phy_ldo_enable();
++	delay(2000);
++	printf("LIUQIN USB: ldo done\n");
++	usb2_repeater_reset();
++}
++
+ /*
+  * Bring the controller's power domain and clocks up ourselves.  ABL hands the
+  * machine over with USB30_PRIM collapsed and the branches gated (it used the
+@@ -226,7 +713,9 @@ usb_power_up(vm_offset_t gcc, uint32_t gdscr, const uint32_t *cbcr, unsigned cbc
+ 			ok = false;
+ 		}
+ 	}
++	eusb2_phy_supplies();
+ 	eusb2_phy_init(gcc);
++	usb2_repeater_init();
+ 	return ok;
+ }
+ 
