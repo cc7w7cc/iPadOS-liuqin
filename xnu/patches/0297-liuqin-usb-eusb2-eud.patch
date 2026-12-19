@@ -1,0 +1,34 @@
+--- a/bsd/dev/liuqin_usb.c
++++ b/bsd/dev/liuqin_usb.c
+@@ -134,9 +134,22 @@
+ 		return;
+ 	}
+ 
++	/* EUD: eud_detect_reg (0x0c276000) brings EUD out of reset; eud_enable_reg
++	 * (0x088e2000) is the EUD_EN2 status.  Vendor phy-msm-snps-eusb2.c sets
++	 * eud_detect after powering the PHY rails. */
++	vm_offset_t eud_det = ml_io_map(0x0c276000, 0x4);
++	vm_offset_t eud_en = ml_io_map(0x088e2000, 0x4);
++	if (eud_en != 0)
++		printf("LIUQIN USB: eud_enable 0x%08x\n", usb_rd(eud_en, 0));
++	if (eud_det != 0) {
++		usb_wr(eud_det, 0, 1u);
++		printf("LIUQIN USB: eud_detect set 0x%08x\n", usb_rd(eud_det, 0));
++	}
++
+ 	/* qcom_snps_eusb2_hsphy_init: enable override, hold POR, then program PLL. */
+ 	eusb2_phy_write_mask(phy, 0x94, 1u << 1, 1u << 1);   /* CFG0 CMN_CTRL_OVERRIDE_EN */
+ 	eusb2_phy_write_mask(phy, 0x50, 1u << 1, 1u << 1);   /* UTMI_CTRL5 POR */
++	delay(10);                                           /* vendor holds POR 10us */
+ 	eusb2_phy_write_mask(phy, 0x54, 0x9, 0x9);           /* COMMON0 PHY_ENABLE|RETENABLEN */
+ 	eusb2_phy_write_mask(phy, 0x130, 1u << 2, 1u << 2);  /* APB_ACCESS_CMD APB_LOGIC_RESET */
+ 	eusb2_phy_write_mask(phy, 0x98, 1u << 6, 0);         /* CMN_CTRL0 TESTBURNIN=0 */
+@@ -145,7 +158,7 @@
+ 	eusb2_phy_write_mask(phy, 0x5c, 0xff, 0x90);         /* CFG_CTRL2 PLL div 7-0 */
+ 	eusb2_phy_write_mask(phy, 0x60, 0x0f, 0x1);          /* CFG_CTRL3 PLL div 11-8 */
+ 	eusb2_phy_write_mask(phy, 0x60, 0xf0, 0x0);          /* CFG_CTRL3 PLL ref div */
+-	eusb2_phy_write_mask(phy, 0x58, 0xfe, 0x0);          /* CFG_CTRL1 CPBIAS=0 */
++	eusb2_phy_write_mask(phy, 0x58, 0xfe, 0x1 << 1);     /* CFG_CTRL1 CPBIAS=0x1 (vendor, not mainline's 0) */
+ 	eusb2_phy_write_mask(phy, 0x68, 0xfc, 0x8 << 2);     /* CFG_CTRL4 INT=0x8 */
+ 	eusb2_phy_write_mask(phy, 0x68, 0x03, 0x1);          /* CFG_CTRL4 GMP=0x1 */
+ 	eusb2_phy_write_mask(phy, 0x6c, 0x1f, 0x10);         /* CFG_CTRL5 PROP=0x10 */
