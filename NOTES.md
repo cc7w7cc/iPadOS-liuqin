@@ -360,6 +360,30 @@ backtrace 和 stackshot —— 身份、boot_args、符号化都对了。
 看 `soft reset` 是否 `done`、gadget 是否枚举 1209。若 STUCK，读日志环里的
 `QUSB2 PHY init, PLL_STATUS`（新补丁会打这行）判断 PLL 是否 lock。
 
+**2026-12-19 真机继续（发现 PHY 是 eUSB2，不是 QUSB2；根因是缺供电链）**
+
+- 观察：ncmrx29（QUSB2 版 0296）上机后 `soft reset` 仍 STUCK，`PLL_STATUS 0`（QUSB2 PHY 无
+  PLL）。对照 stock DTB（`edk2-loader/dtb/Android_dtb/a.dtb`）的 `hsphy@88e3000`，compatible 是
+  **`qcom,usb-snps-eusb2-phy`（eUSB2）**，QUSB2 是 sweet(SM7150) 的地址——与 NOTES.md:115/6676
+  早先的备注一致。0296 改成 eUSB2 序列（抄 `phy-snps-eusb2.c` 的 `qcom_snps_eusb2_hsphy_init`）。
+- 观察：eUSB2 init 上机执行了，但 `COMMON0 0x0b0b0b0b`、`soft reset STUCK` 依旧。0297 加了 EUD
+  detect 写 + CPBIAS 修正，仍不行（`eud_detect set 0x1` 能写，`eud_enable 0x0`，PLL 还是没锁）。
+- 推断：eUSB2 PHY 的模拟 PLL 需要 RPMh regulator + NXP eUSB2 repeater 供电/复位，这些 XNU 的
+  MMIO PHY init 给不了。edk2-loader 的 `UsbFnDwc3Dxe.c` 已有完整且**自包含**的 bringup 参考
+  （RPMh APPS RSC drv-2 + cmd-db 上 LDO、SPMI 写 pm8350c GPIO7 复位 repeater、TLMM 206/207
+  bit-bang I2C 写 fsa4480@0x42 + NXP repeater@0x4F、eUSB2 PHY vendor 序列），但只在 USB-console
+  模式跑，BootXnu 路径不经过它。
+- 决策：**在 XNU 里补齐**（XNU 的 0243 已有 SPMI arbiter v7 读通路），不动 loader（避免砖机）。
+- **0298-liuqin-usb-phy-supply-chain.patch**（commit `340d372`）：把 edk2-loader 的 bringup 移植进
+  `liuqin_usb.c`——`rpmh_write`（APPS RSC）+ `cmd_db_lookup` + LDO（pm8350_l5 @ **880 mV**、
+  pm8350c_l10 @ 1.2 V、pm8350_s10 @ 1.8 V、pm8350_l2 @ 3.08 V；电压取自 stock DTB 的
+  `qcom,vdd-voltage-level`/regulator 表，edk2-loader 的 l5=720mV 是错的）+ SPMI 写 repeater reset +
+  I2C bit-bang（fsa4480 + repeater device-mode 参数 `0x06=0x40 0x07=0x00 0x08=0x63 0x0a=0x03`，
+  与 stock DTB `qcom,param-override-seq` 一致）。bringup 顺序 = LDO → repeater reset → eUSB2 PHY
+  seq → repeater device mode（对齐 edk2-loader / vendor `phy-msm-snps-eusb2.c`）。
+- 待上机：CI run `50468502424` → payload-ncmrx32 → 看日志环新增的 `rpmh w … ok` / `cmddb l5=…` /
+  `repeater reset gpio7 ok` / `fsa4480` / `eUSB2 repeater ack` 各行 + `soft reset` 是否 done。
+
 ## 8. 交接
 
 > **换会话续做请先读 `docs/HANDOFF_2026-10-31_GPU.md`**（构建/出镜像命令、现状、踩过的坑、日志怎么拿、下一步）。
