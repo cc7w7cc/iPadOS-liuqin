@@ -1,0 +1,98 @@
+--- a/bsd/dev/liuqin_usb.c
++++ b/bsd/dev/liuqin_usb.c
+@@ -111,12 +111,9 @@ usb_wr(vm_offset_t base, uint32_t off, uint32_t v)
+  * phy-snps-eusb2.c qcom_snps_eusb2_hsphy_init does (19.2 MHz ref).
+  */
+ static void
+-eusb2_phy_write_mask(vm_offset_t phy, uint32_t off, uint32_t mask, uint32_t val)
++eusb2_phy_write(vm_offset_t phy, uint32_t off, uint32_t val)
+ {
+-	uint32_t reg = usb_rd(phy, off);
+-	reg &= ~mask;
+-	reg |= val & mask;
+-	usb_wr(phy, off, reg);
++	usb_wr(phy, off, val);
+ 	usb_rd(phy, off);   /* ensure the write is through */
+ }
+ 
+@@ -146,39 +143,47 @@ eusb2_phy_init(vm_offset_t gcc)
+ 		printf("LIUQIN USB: eud_detect set 0x%08x\n", usb_rd(eud_det, 0));
+ 	}
+ 
+-	/* qcom_snps_eusb2_hsphy_init: enable override, hold POR, then program PLL. */
+-	eusb2_phy_write_mask(phy, 0x94, 1u << 1, 1u << 1);   /* CFG0 CMN_CTRL_OVERRIDE_EN */
+-	eusb2_phy_write_mask(phy, 0x50, 1u << 1, 1u << 1);   /* UTMI_CTRL5 POR */
+-	delay(10);                                           /* vendor holds POR 10us */
+-	eusb2_phy_write_mask(phy, 0x54, 0x9, 0x9);           /* COMMON0 PHY_ENABLE|RETENABLEN */
+-	eusb2_phy_write_mask(phy, 0x130, 1u << 2, 1u << 2);  /* APB_ACCESS_CMD APB_LOGIC_RESET */
+-	eusb2_phy_write_mask(phy, 0x98, 1u << 6, 0);         /* CMN_CTRL0 TESTBURNIN=0 */
+-	eusb2_phy_write_mask(phy, 0xb8, 1u << 0, 1u << 0);   /* FSEL_SEL */
+-	eusb2_phy_write_mask(phy, 0x54, 0x70, 0x0);          /* FSEL = 0 (19.2 MHz) */
+-	eusb2_phy_write_mask(phy, 0x5c, 0xff, 0x90);         /* CFG_CTRL2 PLL div 7-0 */
+-	eusb2_phy_write_mask(phy, 0x60, 0x0f, 0x1);          /* CFG_CTRL3 PLL div 11-8 */
+-	eusb2_phy_write_mask(phy, 0x60, 0xf0, 0x0);          /* CFG_CTRL3 PLL ref div */
+-	eusb2_phy_write_mask(phy, 0x58, 0xfe, 0x1 << 1);     /* CFG_CTRL1 CPBIAS=0x1 (vendor, not mainline's 0) */
+-	eusb2_phy_write_mask(phy, 0x68, 0xfc, 0x8 << 2);     /* CFG_CTRL4 INT=0x8 */
+-	eusb2_phy_write_mask(phy, 0x68, 0x03, 0x1);          /* CFG_CTRL4 GMP=0x1 */
+-	eusb2_phy_write_mask(phy, 0x6c, 0x1f, 0x10);         /* CFG_CTRL5 PROP=0x10 */
+-	eusb2_phy_write_mask(phy, 0x70, 0x07, 0x0);          /* CFG_CTRL6 VCO=0 */
+-	eusb2_phy_write_mask(phy, 0x6c, 0xc0, 0x1 << 6);     /* CFG_CTRL5 VREF=0x1 */
+-	eusb2_phy_write_mask(phy, 0x64, 1u << 4, 1u << 4);   /* HS_PHY_CTRL2 VBUS_DET_EXT_SEL */
+-	/* default TX params (qcom_eusb2_default_parameters) */
+-	eusb2_phy_write_mask(phy, 0x7c, 0x07, 0x0);          /* CFG_CTRL9 PREEMP=0 */
+-	eusb2_phy_write_mask(phy, 0x7c, 0x60, 0x2 << 5);     /* CFG_CTRL9 RISE=0x2 */
+-	eusb2_phy_write_mask(phy, 0x7c, 0x18, 0x1 << 3);     /* CFG_CTRL9 RES=0x1 */
+-	eusb2_phy_write_mask(phy, 0x78, 0x38, 0x3 << 3);     /* CFG_CTRL8 HS_VREF=0x3 */
+-	eusb2_phy_write_mask(phy, 0x78, 0xc0, 0x0);          /* CFG_CTRL8 HS_XV=0 */
+-	/* bring out of reset and power the PHY up */
+-	eusb2_phy_write_mask(phy, 0x64, 0x0c, 0x0c);         /* USB2_SUSPEND_N_SEL|N */
+-	eusb2_phy_write_mask(phy, 0x3c, 1u << 0, 1u << 0);   /* UTMI_CTRL0 SLEEPM */
+-	eusb2_phy_write_mask(phy, 0x54, 1u << 1, 1u << 1);   /* SIDDQ_SEL */
+-	eusb2_phy_write_mask(phy, 0x54, 1u << 2, 0);         /* SIDDQ=0 */
+-	eusb2_phy_write_mask(phy, 0x50, 1u << 1, 0);         /* POR=0 */
+-	eusb2_phy_write_mask(phy, 0x64, 1u << 3, 0);         /* USB2_SUSPEND_N_SEL=0 */
+-	eusb2_phy_write_mask(phy, 0x94, 1u << 1, 0);         /* CFG0 CMN_CTRL_OVERRIDE_EN=0 */
++	/* PHY wrapper reset at 0x088E1018 BIT0: clear -> wait -> set. */
++	{
++		vm_offset_t wrap = ml_io_map(0x088E1018U, 0x4);
++		if (wrap != 0) {
++			usb_wr(wrap, 0, usb_rd(wrap, 0) & ~1u);
++			delay(100);
++			usb_wr(wrap, 0, usb_rd(wrap, 0) | 1u);
++			delay(100);
++		}
++	}
++
++	/*
++	 * Vendor sequence (stock UsbConfigDxe @0xdc70) as 32-bit direct writes.
++	 * This PHY is byte-wide: a 32-bit read replicates the byte, so mainline's
++	 * read-modify-write mask sequence corrupts the register.  Write the whole
++	 * 32-bit value exactly like the vendor does.
++	 */
++	eusb2_phy_write(phy, 0x94, 0x2);
++	eusb2_phy_write(phy, 0x50, 0x2);
++	delay(10);
++	eusb2_phy_write(phy, 0x54, 0x9);
++	eusb2_phy_write(phy, 0x130, 0x4);
++	eusb2_phy_write(phy, 0x98, 0x0);
++	eusb2_phy_write(phy, 0xB8, 0x1);
++	eusb2_phy_write(phy, 0x5C, 0x90);
++	eusb2_phy_write(phy, 0x60, 0x1);
++	eusb2_phy_write(phy, 0x58, 0x2);
++	eusb2_phy_write(phy, 0x68, 0x21);
++	eusb2_phy_write(phy, 0x6C, 0x50);
++	eusb2_phy_write(phy, 0x70, 0x0);
++	eusb2_phy_write(phy, 0x64, 0x17);
++	eusb2_phy_write(phy, 0x7C, 0xC8);
++	eusb2_phy_write(phy, 0x78, 0x18);
++	eusb2_phy_write(phy, 0x7C, 0xC8);
++	eusb2_phy_write(phy, 0x64, 0x1F);
++	eusb2_phy_write(phy, 0x3C, 0x1);
++	eusb2_phy_write(phy, 0x54, 0xB);
++	eusb2_phy_write(phy, 0x50, 0x0);
++	eusb2_phy_write(phy, 0x64, 0x17);
++	eusb2_phy_write(phy, 0x94, 0x0);
++	delay(20);
+ 
+ 	printf("LIUQIN USB: eUSB2 PHY init, COMMON0 0x%08x UTMI_CTRL5 0x%08x\n",
+ 	    usb_rd(phy, 0x54), usb_rd(phy, 0x50));
